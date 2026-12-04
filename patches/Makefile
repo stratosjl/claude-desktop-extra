@@ -102,14 +102,11 @@ community/add_feature_diff_views: \
 
 community/add_feature_diff_views_bridge: ../js/diff_views_bridge.js
 
-# Panel tabs: the main-process half embeds all four page modules via staticRead,
-# so a change to any of them has to rebuild the binary.
+# Panel tabs: the main-process half embeds the page script via staticRead,
+# so a change to either file has to rebuild the binary.
 community/add_feature_panel_tabs: \
   ../js/panel_tabs_main.js \
-  ../js/panel_tabs_layout.js \
-  ../js/panel_tabs_store.js \
-  ../js/panel_tabs_harvest.js \
-  ../js/panel_tabs_page.js
+  ../js/panel_tabs_upstream.js
 
 community/add_feature_panel_tabs_bridge: ../js/panel_tabs_bridge.js
 
@@ -185,8 +182,6 @@ core/fix_profile_app_identity: ../js/profile_app_identity.js
 core/add_tool_path_resolver: ../js/tool_path.js
 
 linux/fix_open_external_tool_path: ../js/open_external_tool_path.js
-
-linux/fix_artifact_apps_linux: ../js/artifact_apps_linux.js
 
 community/add_feature_github_alerts: \
   ../js/github_alerts_main.js \

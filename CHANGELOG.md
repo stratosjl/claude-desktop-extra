@@ -2,6 +2,23 @@
 
 All notable changes to the claude-desktop-extra packages will be documented in this file.
 
+## 2026-12-03
+
+### Upstream v18.19841.1 compatibility update
+
+- Updated patches and baselines for **Claude Desktop v18.19841.1** (Electron 45.4.1, Claude Code CLI 2.1.334, Agent SDK 0.3.334).
+- **Artifact Apps (`artifactApps`) upstreamed on Linux:** upstream now ships native Linux Artifact Apps (`.vite/build/artifactAppWindow.js`, behind GrowthBook `2701212339` & `3427845534` and non-Snap/Flatpak/AppImage checks). Retired [`fix_artifact_apps_pre_linux.nim`](patches/linux/fix_artifact_apps_pre_linux.nim), `js/artifact_apps_linux.js`, and `js/artifact_app_window_preload.js`, and trimmed [`fix_artifact_apps_linux.nim`](patches/linux/fix_artifact_apps_linux.nim) to the 3 Linux packaging hooks (allowing Snap/Flatpak/AppImage installs, wrapping `--artifact-app=` icon/name overrides with `desktopName`, and aligning `.desktop` `Exec=`/`StartupWMClass` with the `claude` binary name). **Upgrade note:** upstream generates `.desktop` entries as `ArtifactApp_<id>.desktop` (previously `artifact-<id>.desktop` from our Linux runtime); any previously installed artifact `.desktop` shortcuts may need a reinstall from the app.
+- **Computer Use Teach Mode removed upstream:** dropped the 11 retired Teach Mode sub-patches from [`fix_computer_use_linux.nim`](patches/linux/fix_computer_use_linux.nim) (`70 -> 59`) and retired `test-cu-teach-gate.mjs`.
+- **Quick Entry position shadowing fix:** updated [`fix_quick_entry_position.nim`](patches/linux/fix_quick_entry_position.nim) to fall back to the cursor-display helper when upstream's `else`-block local shadows the outer position variable (preventing `NaN` in `setBounds` on `--toggle`).
+- **Jira tracker see-through & sidebar highlight fix:** made the Jira `WebContentsView` alpha-capable (`setBackgroundColor("#00000000")`), hid `.dframe-content-inner` behind the open tracker via `data-cdb-jira-open`, forwarded `seeThrough` theme state so custom-theme animated backdrops and window transparency render seamlessly through the Jira page, and fixed the Jira sidebar row active highlight (`data-selected="focused"` / `--df-selected`) while suppressing stale highlights on other sidebar rows.
+- **Bundle split & native KWallet:** upstream moved all 245 managed-config Zod `flatKey:` schemas into `.vite/build/managedConfigSchemas.js` — split out [`add_feature_allow_non_anthropic_models_schemas.nim`](patches/community/add_feature_allow_non_anthropic_models_schemas.nim) to keep **Allow non-Anthropic models** working on those schemas — and moved KWallet cookie decryption into `@ant/claude-native` (`kwalletReadPassword`), dropping `/usr/bin/kwallet-query` from [`fix_host_tool_paths_linux.nim`](patches/linux/fix_host_tool_paths_linux.nim). Updated `apply_patches.py`, `validate-patches.sh`, and `check-predicate-consumers.py` for rolldown-split `*-worker/` directories and direct `exports.<K>=<local>` chunk exports.
+- Refreshed the GrowthBook flag catalog (`1,426` store-consulted flags; `js/growthbook_overrides.js`, `docs/claude-desktop-extra.jsonc`), **Extra → Deployment** schema (`245` `flatKey`s in `js/extra_settings_main.js`), `baseline/*` audits, and `docs/patches.md` / `site/index.html` (`78` patches).
+
+### Panel tabs: upstream's own tabbed side panel (thanks @dels07, #364)
+
+- **Panel tabs** now switches the Code tab's side panel to Anthropic's own tabbed mode (the tab row, **+** menu and empty-panel launcher of the macOS app), which v18.19841.1 ships on Linux behind a server gate. [`js/panel_tabs_upstream.js`](js/panel_tabs_upstream.js) sets `sidePanelTabbed` / `sidePanelServed` on each session's side-pane store instead of drawing our own bar. Turning the switch off takes effect after a window reload.
+- Custom themes now paint the side panel: [`add_feature_custom_themes.nim`](patches/core/add_feature_custom_themes.nim) overrides a code theme's pane ground (`--code-theme-*-bg`) with the theme background, and the strip end under the panel toggle matches the tab row.
+
 ## 2026-11-25
 
 ### Jira tracker: Code-tab sidebar scoping & "Edit sidebar" / "More" integration

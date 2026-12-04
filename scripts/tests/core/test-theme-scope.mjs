@@ -251,6 +251,13 @@ await runSuite(async () => {
     "sheet re-asserts --bg-100 on .dframe-content-inner");
   r.ok(sheet.includes(".dframe-root{--df-bg-page-hsl:var(--cdb-bg-100)!important"),
     "sheet puts the frame page-bg token on the theme");
+  const paneRule = (sheet.match(/\.dframe-root \[data-pane-root\]\[data-code-theme-ground\]\{[^}]*\}/g) || []);
+  r.ok(paneRule.length === 1 && paneRule[0].includes("--code-theme-light-bg:hsl(var(--cdb-bg-100))!important;--code-theme-dark-bg:hsl(var(--cdb-bg-100))!important;--code-theme-bg:hsl(var(--cdb-bg-100))!important"),
+    "tabbed side panel: a pane with a code-theme ground gets the theme bg over its inline colours");
+  r.ok(paneRule.length === 1 && paneRule[0].includes("--strip-end-ground:var(--code-theme-sunk-bg)!important"),
+    "tabbed side panel: the strip end under the panel toggle matches the tab row");
+  r.ok(!/\[data-pane-root\]\[data-pane-root\]|code-theme-sunk-bg:color-mix/.test(sheet),
+    "tabbed side panel: panes without a code-theme ground are left to upstream, and its shade steps are not copied");
 
   // v1.49585.0 CDS layer: the sheet must carry the token map (upstream inverts the neutral
   // ramp in dark, so the page side is per mode; the text side and the semantic fills are shared).
@@ -312,6 +319,8 @@ await runSuite(async () => {
     "a token both variants define is re-asserted");
   r.ok(!halfSheet.includes("--bg-100:var(--cdb-bg-100)"),
     "a token only the dark variant defines is not");
+  r.ok(!halfSheet.includes("[data-code-theme-ground]{--code-theme"),
+    "a theme without --bg-100 in both variants gets no side-panel rule");
 
   const out = mkdtempSync(join(tmpdir(), "cdb-theme-scope-"));
   // Stock frame grays for [data-darker-default][data-mode=dark] .dframe-root[data-variant=web]
@@ -402,6 +411,46 @@ await runSuite(async () => {
     r.ok(activeTheme ? !view.sheet().includes("hsl(var(--bg-100)) 35%,transparent") : view.css.length === before && view.removedKeys.length > 0,
       `${activeTheme || "stock"}: disabling removes the optional rules`);
     api.apply(""); await settle();
+  }
+
+  r.section("tabbed side panel: custom theme beats inline code-theme-ground in dark and light");
+  for (const mode of ["dark", "light"]) {
+    const modePage = join(out, `pane-ground-${mode}.html`);
+    writeFileSync(modePage, String.raw`<!doctype html><html data-mode="${mode}"><head><style>
+      .dframe-root{--df-bg-page-hsl:0 0% 5.5%;--df-bg-page:hsl(var(--df-bg-page-hsl))}
+      [data-code-theme-ground]{--tile-shell-ground:var(--code-theme-bg);--strip-end-ground:var(--df-bg-page);--code-theme-sunk-bg:color-mix(in srgb,var(--code-theme-bg) 96%,black);--code-theme-raised-bg:color-mix(in srgb,var(--code-theme-bg) 92%,white)}
+      [data-mode=dark] [data-code-theme-ground]{--code-theme-sunk-bg:color-mix(in srgb,var(--code-theme-bg) 82%,black)}
+      [data-code-theme-ground],[data-code-theme-ground] :is(.cds-root,.pane-ground,[data-cds=Panel]){--pane-strip-ground:var(--code-theme-sunk-bg)!important}
+      [data-pane-strip-ground]{background:var(--pane-strip-ground)}
+      [data-pane-corner-row][data-top-right]{position:relative}
+      [data-pane-corner-row][data-top-right]::after{content:"";position:absolute;inset-block:0 1px;inset-inline-start:100%;width:40px;background:var(--strip-end-ground,var(--tile-shell-ground))}
+      .plain-pane{background:rgb(18, 52, 86)}
+      #ref-bg{background:hsl(var(--cdb-bg-100))}
+      #ref-sunk{background:color-mix(in srgb,hsl(var(--cdb-bg-100)) ${mode === "dark" ? "82%" : "96%"},black)}
+      </style><style>${sheet}</style></head><body>
+      <div class="dframe-root" data-mode="${mode}">
+        <div id="ref-bg"></div><div id="ref-sunk"></div>
+        <div id="themed-pane" data-pane-root="" data-code-theme-ground="" style="--code-theme-light-bg:#f8f8f2;--code-theme-dark-bg:#282a36;--code-theme-bg:light-dark(#f8f8f2,#282a36);background:light-dark(var(--code-theme-light-bg),var(--code-theme-dark-bg))">
+          <div id="strip" data-pane-strip-ground=""></div>
+          <div id="corner" data-pane-corner-row="" data-top-right=""></div>
+        </div>
+        <div id="plain-pane" class="plain-pane" data-pane-root=""></div>
+      </div><pre id="probe"></pre><script>
+      var lines=[];function ok(c,s){lines.push((c?'PASS ':'FAIL ')+s)};
+      var bg=id=>getComputedStyle(document.getElementById(id)).backgroundColor;
+      var wantBg=bg('ref-bg'), wantSunk=bg('ref-sunk');
+      ok(bg('themed-pane')===wantBg && bg('themed-pane')!=='rgb(40, 42, 54)' && bg('themed-pane')!=='rgb(248, 248, 242)',
+        '${mode}: [data-pane-root][data-code-theme-ground] takes theme --bg-100 over inline Dracula colours ('+bg('themed-pane')+')');
+      ok(bg('strip')===wantSunk,'${mode}: [data-pane-strip-ground] takes theme-derived --code-theme-sunk-bg ('+bg('strip')+')');
+      var afterBg=getComputedStyle(document.getElementById('corner'),'::after').backgroundColor;
+      ok(afterBg===wantSunk,'${mode}: [data-pane-corner-row][data-top-right]::after matches tab strip ('+afterBg+')');
+      ok(bg('plain-pane')==='rgb(18, 52, 86)','${mode}: pane without data-code-theme-ground keeps its own background');
+      document.getElementById('probe').textContent=lines.join('\n');</script></body></html>`);
+    const paneLines = readProbe(dumpDom(chromium, modePage), "probe");
+    if (!paneLines || paneLines.length !== 4 || paneLines.some(line => !/^(PASS|FAIL) /.test(line))) {
+      throw new Error(`pane-ground-${mode} fixture did not execute all checks`);
+    }
+    r.lines(paneLines);
   }
 
   r.done();
