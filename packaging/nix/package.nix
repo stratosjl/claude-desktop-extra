@@ -11,7 +11,7 @@
 , copyDesktopItems
 , imagemagick ? null    # Computer Use screenshot crop via convert - residual KDE-without-kwin-bridge spectacle tier only
 # Computer Use is first-party now: the bundled STATIC bridges (x11-bridge for
-# X11/XWayland, wlroots-bridge for Sway/Hyprland/Niri) run on NixOS as-is.
+# X11/XWayland, wlroots-bridge for Sway/Hyprland/Niri/Umbriel) run on NixOS as-is.
 # The two glibc-DYNAMIC bridges (kwin-portal-bridge for KDE 6.6+,
 # gnome-portal-bridge for GNOME Wayland) have a glibc mismatch on NixOS; pass a
 # natively built gnome-portal-bridge below to enable GNOME Wayland CU.
@@ -68,8 +68,8 @@
 let
   # Updated automatically by CI (build-and-release.yml) on each release.
   version = "19.39161.7"; # pkgver: always the upstream Claude Desktop version
-  pkgrel = "2"; # Arch-style release counter: bumped on re-releases of the same upstream version, reset to 1 on version bumps
-  hash = "sha256-oEDH1DmtAh0ohoeKKWFBhrM/1r+XSDSyfzVVCXJeVyc=";
+  pkgrel = "4"; # Arch-style release counter: bumped on re-releases of the same upstream version, reset to 1 on version bumps
+  hash = "sha256-q8Dd/qH53MzHXcGdU/ivCLLVzwvtZ3yn9RrMnUjeFOk=";
   # Every release publishes under its own tag (v<version> for pkgrel 1,
   # v<version>-<pkgrel> for re-releases) and its assets are never overwritten
   # afterwards, so this URL is immutable and a pinned flake.lock keeps fetching
