@@ -1,0 +1,146 @@
+# Quick write
+
+Hold a key in any app, speak, and Claude types the text at your cursor. Quick write is Anthropic's feature. This package makes it work on Wayland, where the official build supports X11 only.
+
+Turn it on in **Settings -> Desktop app -> Quick write -> Dictate anywhere**. It is off by default.
+
+| Mode | Default key | What it does |
+|------|-------------|--------------|
+| Dictate | hold Right Ctrl | types what you say (optionally cleaned up) |
+| Speak ("Write for me") | hold Right Ctrl + Right Shift | a spoken request, which can rewrite the selected text |
+| Type ("Write for me") | hold Right Alt | a small card for a typed request |
+
+The keys are chosen in the same settings section, as on X11.
+
+## Where it works
+
+| Session | State |
+|---------|-------|
+| X11 | Anthropic's own Quick write. This package adds nothing |
+| Wayland: sway | supported |
+| Wayland: Hyprland | supported: 0.56.2 or newer 0.56 (`hyprland.conf` or Lua), 0.57.2 or newer 0.57 (Lua) |
+| Wayland: KDE Plasma | supported from Plasma 6.6. Not on NixOS: the KDE helper cannot run there (sway and Hyprland work on NixOS) |
+| Wayland: GNOME | not yet |
+| Wayland: niri, COSMIC, others | not supported |
+
+An XWayland window inside a Wayland session does not change this: the session counts as Wayland.
+
+`claude-desktop --diagnose` has a **Quick write** section. It says whether your desktop is offered Quick write, and why not.
+
+## How it works per desktop
+
+| | sway | Hyprland | KDE Plasma |
+|---|---|---|---|
+| Hold keys | temporary sway key bindings | temporary Hyprland key bindings | KDE passes Ctrl, Shift and Alt to X11 apps; Claude only listens |
+| Typing the text | clipboard plus Ctrl+V | clipboard plus Ctrl+V | clipboard plus Ctrl+V, after one consent in KDE |
+| Listening bar | placed by window rules, does not take focus | placed by window rules, does not take focus | placed by a small KWin script, does not take focus |
+| Field check | accessibility interface | accessibility interface | accessibility interface |
+
+Your own key bindings and settings files are not edited, and a key you already bound in your sway or Hyprland configuration is left to you. The keys you hold still reach the app under them: Right Ctrl + C still copies. The bindings and window rules exist only while Quick write runs, apart from the leftovers listed under the limits.
+
+After a dictation is pasted, your previous clipboard content is restored.
+
+The paste shortcut is Ctrl plus the V key of your active keyboard layout. On a layout without Latin letters, such as Russian or Greek, it is the V key of your other layouts, or the standard V position. When it cannot be decided, nothing is pressed and the text stays on the clipboard as a copy.
+
+If the helper that does the typing does not answer in time, nothing is typed later.
+
+## The consent on KDE
+
+To type for you, Claude asks KDE for keyboard control. KDE shows a dialog once, with **Allow restoring** already ticked. Later starts are silent. KDE shows a short remote control notice each time Quick write starts.
+
+While Claude does not have this permission, because you refused it or have not answered yet:
+
+- a dictation ends as a copy on the clipboard,
+- Speak and Type ("Write for me") do not run: they are refused with Anthropic's own "Can't read this app right now" message.
+
+A refusal is remembered; the settings panel offers the step again.
+
+## The accessibility switch
+
+Apps describe their text fields to other programs only while the desktop's accessibility support is on. Claude turns it on while Quick write runs and restores your setting afterwards. It changes nothing if it was already on.
+
+This lets Claude type into Qt apps, Firefox and VS Code, where the official X11 build would only copy. An app that was already running may need a restart before it is recognised.
+
+## The "Extra" mark
+
+On Wayland, a small rainbow **Extra** button sits beside the heading of the Quick write settings. It is not there on X11. Click it to open a panel with:
+
+- what differs on your desktop,
+- problems, such as a key that could not be set,
+- setup steps, with a command to copy where one exists, **Check again**, and a **Run** button where Claude can do the step for you after you confirm.
+
+A dot on the button means a step is open, a key was refused, or Quick write is off. A rainbow star beside a key dropdown marks a key that does not work here. Escape or a second click closes the panel.
+
+## Setup steps
+
+Most setups need none. These can appear on KDE; the ones for sway are in [Quick write on sway](#quick-write-on-sway).
+
+| Desktop | Step | Run button |
+|---------|------|-----------|
+| KDE | let KDE pass Ctrl, Shift and Alt to X11 apps (System Settings calls this "Legacy X11 App Support") | yes |
+| KDE | allow the keyboard control KDE asks for | yes |
+| KDE | install XWayland and log in again | no |
+
+**Run** performs a fixed action built into the app. Where a command is shown, it is what the action does.
+
+## Copies instead of typing
+
+As on X11, the text is copied instead of typed when Claude cannot be sure that typing is right:
+
+- terminals,
+- password managers,
+- apps you excluded in the settings,
+- fields that cannot be read. This includes Chromium, Chrome and most Electron apps.
+
+Claude never types into a password field. If the cursor or the window changed while you spoke, the text is not typed at the new place.
+
+## Limits
+
+**All desktops**
+
+- Nothing is typed while the screen is locked.
+
+The limits on sway are in [Quick write on sway](#quick-write-on-sway).
+
+**Hyprland**
+
+- Close your app launcher before you dictate, or the text can go into the launcher. Only fuzzel, rofi, wofi, walker and anyrun are noticed.
+- While a card with buttons is open, the whole bar window takes clicks.
+- With a Lua configuration, Hyprland clears its list of configuration errors when Quick write changes its keys. The errors come back on reload.
+- After Claude is closed, the window rules of the card stay, switched off, until Hyprland reloads its configuration.
+
+**KDE Plasma**
+
+- The bar is not visible above a fullscreen window.
+- With KDE's default setting, typing a letter cancels the hold with Right Ctrl, but not with Right Shift, and with Right Alt only if that key is not AltGr. Claude does not change this to "all keys", because that would show every keystroke to every X11 app.
+- If KDE is set to pass no keys to X11 apps, there is no hold key. See the setup steps.
+- KDE's accessibility support is on while Quick write runs.
+
+## Quick write on sway
+
+**Do not reload the sway configuration from a script or with `swaymsg reload` while you hold the Quick write key.** A fault in sway can end your session then. Reloading with a keyboard shortcut is fine.
+
+Setup steps that can appear (none has a **Run** button):
+
+- Remove `seat * keyboard_grouping none` from your sway configuration and reload. With it Quick write leaves the hold key alone, because taking it would keep it from your apps.
+- Reload your sway configuration. This appears when Claude has lost its record of the key bindings it added. The Quick write key stays off until then. Let go of the key first.
+
+Limits:
+
+- If another key is still down when you press the Quick write key, for example while typing fast, the hold does not start. Press the key again.
+- The bar is not shown above fullscreen apps. It can be covered again when you click the window under it.
+- A mouse click while you hold the key does not cancel the dictation. Other keys do.
+- While a card with buttons is open, the whole bar window takes clicks.
+- Claude notices a locked screen only with swaylock, gtklock or waylock. With another locker, let go of the key before you lock.
+- After Claude is closed, a few inactive key bindings and the window rules of the card stay until sway reloads its configuration. They do nothing else.
+
+## Turning the Wayland support off
+
+Start Claude with `CDB_QUICK_WRITE_WAYLAND=0`. Quick write is then not offered on Wayland, as in the official build. See [Environment variables](environment-variables.md).
+
+## Troubleshooting
+
+1. Run `claude-desktop --diagnose` and read the **Quick write** section.
+2. If the panel says that the helper failed, turn **Dictate anywhere** off and on again. If it says that the keys cannot be set right now, Claude tries again when you open the settings, or at once with **Check again**.
+3. Look for `[quick-write]` lines in `claude-patches.log`, in `~/.config/Claude/logs/`. With a named profile or a third-party deployment the folder is `Claude-<name>` or `Claude-3p`.
+4. If the text is copied instead of typed, check the list above. Restart the target app, so that it notices the accessibility switch.
