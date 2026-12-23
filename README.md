@@ -10,7 +10,7 @@
 [![AppImage](https://img.shields.io/endpoint?url=https://patrickjaja.github.io/claude-desktop-extra/badges/appimage.json)](https://github.com/patrickjaja/claude-desktop-extra#appimage-any-distro)
 [![Nix flake](https://img.shields.io/endpoint?url=https://patrickjaja.github.io/claude-desktop-extra/badges/nix.json)](https://github.com/patrickjaja/claude-desktop-extra#nixos--nix)
 
-**Anthropic's official Claude Desktop Linux build, repackaged for Arch, Fedora/RHEL, NixOS and AppImage (plus our own `.deb`), with Linux-only extras on top:** [Computer Use](#computer-use), [Install as app](#install-as-app-artifacts), [custom themes](#custom-themes), [multiple profiles](#multiple-profiles), [Quick Entry](#quick-entry), and more under [Settings → Extra](#the-extra-settings).
+**Anthropic's official Claude Desktop Linux build, repackaged for Arch, Fedora/RHEL, NixOS and AppImage (plus our own `.deb`), with Linux-only extras on top:** [Computer Use](#computer-use), [Install as app](#install-as-app-artifacts), [custom themes](#custom-themes), [multiple profiles](#multiple-profiles), [Quick Entry](#quick-entry), [Quick write on Wayland](#quick-write), and more under [Settings → Extra](#the-extra-settings).
 
 Everything else - Chat, Cowork, Claude Code, Browser Tools, 3P inference - is Anthropic's own build. New upstream releases reach you automatically through your package manager. On Ubuntu 22.04+ / Debian 12+ you can also install [Anthropic's official `.deb`](https://code.claude.com/docs/en/desktop-linux) directly; this package is the same app with [Linux fixes](docs/patches.md#linux-compatibility) and the extras above.
 
@@ -96,7 +96,7 @@ sudo apt install claude-desktop-extra
 
 It replaces Anthropic's own `claude-desktop` package if installed (same files). The local Cowork VM tools come in as `Recommends`; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_19.39161.7-4_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_19.39161.7-5_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
 </details>
 
 <a name="fedora--rhel-dnf-repository"></a>
@@ -111,7 +111,7 @@ sudo dnf install claude-desktop-extra
 
 The local Cowork VM tools come in as weak deps; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-19.39161.7-4.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-19.39161.7-5.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
 </details>
 
 <a name="nixos--nix"></a>
@@ -121,7 +121,7 @@ Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/rele
 
 Try it with `nix run github:patrickjaja/claude-desktop-extra`, install with `nix profile install github:patrickjaja/claude-desktop-extra`. Flake: add `inputs.claude-desktop.url = "github:patrickjaja/claude-desktop-extra";` and put `inputs.claude-desktop.packages.x86_64-linux.default` in `environment.systemPackages`. Update with `nix flake update`. "Start at login" and profile shortcuts run through the package wrapper, so they survive a garbage collection.
 
-Local Cowork VM tools (`qemu`, `virtiofsd`, OVMF) are baked into the closure (`.override { qemu = null; }` drops them). Host steps: `programs.claude-desktop-extra.kvmAccess.enable = true;` (or `users.users.<you>.extraGroups = [ "kvm" ];`) for the local VM and, outside GNOME, `services.gnome.gnome-keyring.enable = true;` to keep sign-in. The GNOME/KDE Computer Use bridges need an override on NixOS, see [Computer Use dependencies](docs/computer-use-dependencies.md#nixos).
+Local Cowork VM tools (`qemu`, `virtiofsd`, OVMF) are baked into the closure (`.override { qemu = null; }` drops them). Host steps: `programs.claude-desktop-extra.kvmAccess.enable = true;` (or `users.users.<you>.extraGroups = [ "kvm" ];`) for the local VM and, outside GNOME, `services.gnome.gnome-keyring.enable = true;` to keep sign-in. Computer Use needs no extra packages, see [Computer Use dependencies](docs/computer-use-dependencies.md#nixos).
 
 A background display for Claude: `programs.claude-desktop-extra.backgroundDisplay = { enable = true; user = "<you>"; };` runs a headless sway as a user service (started at boot), with a browser for Claude in Chrome, a TPM-sealed keyring and optional wayvnc; Computer Use can target it too. See [NixOS background display](docs/nixos-background-display.md).
 </details>
@@ -134,7 +134,7 @@ A background display for Claude: `programs.claude-desktop-extra.backgroundDispla
 Works on standard and immutable distros (Bazzite, Silverblue/Kinoite, SteamOS, Universal Blue). The `claude://` handler for sign-in registers itself on first launch.
 
 ```bash
-wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-19.39161.7-4-x86_64.AppImage
+wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-19.39161.7-5-x86_64.AppImage
 chmod +x Claude_Desktop-*-x86_64.AppImage && ./Claude_Desktop-*-x86_64.AppImage
 ```
 
@@ -193,6 +193,8 @@ Settings → **Extra** holds everything this project adds, no config file or `su
 
 - **[Themes](docs/themes.md)** - pick one of 141 palettes and 50 animated SVG backdrops (or your own), applied live across Chat, Cowork and Code.
 - **[Community](docs/patches.md#community-features)** - opt-in switches such as Files quick open, panel tabs, diff view modes, custom models and Escape stops Computer Use (see [Computer Use](docs/cu-escape-abort.md)).
+- **[Cowork (Linux)](docs/cowork.md)** - the state of cloud Cowork and the local Cowork VM on this computer, with TPM and KVM access.
+- **[Computer Use](docs/computer-use.md)** - its status on this desktop and its switches.
 - **[Models](docs/custom-models.md)** - providers and models for the Code tab's model picker.
 - **[Anthropic](docs/feature-flags.md)** - every upstream feature flag as a switch.
 - **[Deployment](docs/third-party-inference.md#route-a-the-in-app-deployment-panel)** - the 1P/3P switch and the full third-party inference config.
@@ -240,7 +242,7 @@ What you get on top of plain clicking:
 - **You stay in charge.** Claude asks which apps it may control, screenshots show only the approved ones where the desktop can filter them, and Escape stops it at once ([Escape stops Computer Use](docs/cu-escape-abort.md), opt-in).
 - **Close to upstream.** New Computer Use features in Anthropic's build are carried over to the Linux backends as they appear.
 
-Settings → Extra → **Cowork (Linux)** shows whether it works here and holds the switches. Cloud Cowork and Dispatch reach it only with TPM access for the device key (one click on that page): [details](docs/computer-use.md#computer-use-in-cloud-cowork-and-dispatch). Full guide: [docs/computer-use.md](docs/computer-use.md), per-session matrix: [dependencies](docs/computer-use-dependencies.md).
+Computer Use has its own page: Settings → Extra → **Computer Use** shows whether it works here and holds the switches. Cloud Cowork and Dispatch reach it only with TPM access for the device key (one click under Settings → Extra → **Cowork (Linux)**): [details](docs/computer-use.md#computer-use-in-cloud-cowork-and-dispatch). Full guide: [docs/computer-use.md](docs/computer-use.md), per-session matrix: [dependencies](docs/computer-use-dependencies.md).
 
 ## Install as app (Artifacts)
 
@@ -272,7 +274,19 @@ Global hotkey popup (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>) on the mon
 
 ## Quick write
 
-Hold a key in any app, speak, and Claude types the text at your cursor. Anthropic's build offers it on X11 only; here all three modes (Dictate, Speak, Type) also work on Wayland with sway, Hyprland and KDE Plasma 6.6+. Turn it on in Settings → Desktop app → Quick write. Setup and limits: [docs/quick-write.md](docs/quick-write.md).
+Hold a key in any app, speak, and Claude types the text at your cursor. Anthropic's build offers it on X11 only; here all three modes (Dictate, Speak, Type) also work on Wayland:
+
+| Session | Quick write |
+|---------|-------------|
+| X11 | as Anthropic ships it |
+| Wayland: KDE Plasma 6.6+ | supported; Plasma asks once for keyboard control |
+| Wayland: sway, Hyprland | supported |
+| Wayland: GNOME | not yet |
+| Wayland: niri, COSMIC, others | not supported |
+
+Turn it on in Settings → Desktop app → Quick write. On Wayland a small rainbow **Extra** button beside that section opens a panel made for your desktop: what differs from X11 there, any key that could not be set, and the setup steps still open on this machine, each with the command to copy, a **Run** button where Claude can do the step for you, and **Check again**.
+
+When another app has taken Escape, give **Cancel Quick write** a key of your own under Settings → Extra → [Custom Shortcuts](docs/custom-shortcuts.md#cancel-quick-write). `claude-desktop --diagnose` has a Quick write section. Setup and limits: [docs/quick-write.md](docs/quick-write.md).
 
 ## Third-Party / Enterprise Inference
 

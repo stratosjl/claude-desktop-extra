@@ -19,7 +19,7 @@ The keys are chosen in the same settings section, as on X11.
 | X11 | Anthropic's own Quick write. This package adds nothing |
 | Wayland: sway | supported |
 | Wayland: Hyprland | supported: 0.56.2 or newer 0.56 (`hyprland.conf` or Lua), 0.57.2 or newer 0.57 (Lua) |
-| Wayland: KDE Plasma | supported from Plasma 6.6. Not on NixOS: the KDE helper cannot run there (sway and Hyprland work on NixOS) |
+| Wayland: KDE Plasma | supported from Plasma 6.6 |
 | Wayland: GNOME | not yet |
 | Wayland: niri, COSMIC, others | not supported |
 
@@ -37,6 +37,8 @@ An XWayland window inside a Wayland session does not change this: the session co
 | Field check | accessibility interface | accessibility interface | accessibility interface |
 
 Your own key bindings and settings files are not edited, and a key you already bound in your sway or Hyprland configuration is left to you. The keys you hold still reach the app under them: Right Ctrl + C still copies. The bindings and window rules exist only while Quick write runs, apart from the leftovers listed under the limits.
+
+`Escape` cancels a running Quick write. If another app owns `Escape`, or you want a key that drops the text at every stage, set your own: [Cancel Quick write](custom-shortcuts.md#cancel-quick-write).
 
 After a dictation is pasted, your previous clipboard content is restored.
 

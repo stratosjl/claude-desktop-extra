@@ -2813,10 +2813,6 @@ _diag_quick_write() {
     bin="$(_cu_bridge_path "$name" "$env_var")"
     run=''
     [[ -n "$bin" && -x "$bin" ]] && run="$(_diag_bridge_runs "$bin" "$env_var")"
-    if [[ "$name" == kwin-portal-bridge && "$run" != ok* && -e /etc/NIXOS ]]; then
-        echo "not available: Quick write on KDE Plasma does not work on NixOS: the helper it needs, $name, cannot run there"
-        return 0
-    fi
     if [[ -z "$run" ]]; then
         echo "not available: $name not found"
         _diag_problems+=("Quick write: $name not found - reinstall the package")
@@ -3503,7 +3499,8 @@ Options:
   --trigger-shortcut ACTION Trigger a configured Custom Shortcuts action on the
                             running app (~5-25 ms via Unix socket; exits 1 if
                             not running). ACTION is one of:
-                            voice-mode, new-voice-chat, read-aloud, send-now.
+                            voice-mode, new-voice-chat, read-aloud, send-now,
+                            cancel-quick-write, stop-computer-use.
                             Bind this in compositors without GlobalShortcuts
                             portal (sway, niri, river, Hyprland, GNOME <48).
   --install-gnome-hotkey [ACCEL]
@@ -3683,8 +3680,10 @@ HELP
             new-voice-chat|newVoiceChat) _sc_slug="new-voice-chat" ;;
             read-aloud|readAloud) _sc_slug="read-aloud" ;;
             send-now|sendNow) _sc_slug="send-now" ;;
+            cancel-quick-write|cancelQuickWrite) _sc_slug="cancel-quick-write" ;;
+            stop-computer-use|stopComputerUse) _sc_slug="stop-computer-use" ;;
             *)
-                echo >&2 "claude-desktop: invalid --trigger-shortcut action '$_sc_arg' (expected: voice-mode, new-voice-chat, read-aloud, or send-now)"
+                echo >&2 "claude-desktop: invalid --trigger-shortcut action '$_sc_arg' (expected: voice-mode, new-voice-chat, read-aloud, send-now, cancel-quick-write, or stop-computer-use)"
                 exit 2
                 ;;
         esac

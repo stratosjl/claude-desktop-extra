@@ -2,7 +2,34 @@
 
 All notable changes to the claude-desktop-extra packages will be documented in this file.
 
+## 2026-12-23
+
+### NixOS: the KDE and GNOME bridges run
+
+- **Computer Use and Quick write on NixOS with KDE Plasma 6.6+, and Computer Use on NixOS with GNOME Wayland, use the bundled bridges.** `kwin-portal-bridge` and `gnome-portal-bridge` asked for a system loader NixOS does not have, so KDE fell back to `spectacle` screenshots, Quick write on KDE was refused and GNOME needed a bridge of your own. The Nix package now gives both the store's loader and libraries, including the ones `kwin-portal-bridge` only opens when a subcommand needs them. `.override { gnome-portal-bridge = ...; }` stays as an option for your own build.
+- The Nix check in CI starts all four bridges and resolves every library the dynamic ones name, and `claude-desktop --diagnose` reports a bridge that cannot run with its real cause on NixOS too.
+
 ## 2026-12-22
+
+### Settings -> Extra: Computer Use has its own page
+
+- **Settings -> Extra -> Computer Use**, directly below Cowork (Linux): a **Status** section (policy note, this desktop, session use, SSH, screenshots, "Reset screen sharing") and an **Options** section with the Computer Use switches.
+- **Settings -> Extra -> Cowork (Linux)** holds Cloud Cowork (device key, TPM access), the local Cowork VM (KVM access) and "How Cowork chooses where a task runs".
+- Every switch keeps its key and value.
+
+### Computer Use in Code sessions: opt-in switch
+
+- **Settings -> Extra -> Computer Use -> Options -> Computer Use in Code sessions** (off by default) lets Code sessions on this computer use Computer Use where Anthropic has it switched on for chats only. Without it such a session is refused with "Computer use is not available here right now".
+- On overrides Anthropic's rollout flags `2461748452` and `3676943315`; off removes both overrides. Your organization's Computer use setting, the managed `computerUseEnabled` setting and the app approval still apply.
+- After an override is cleared, the flag switches on the Anthropic page and the drawn-cursor row show your account's value at once, also when the page is opened again before a restart.
+
+### Custom Shortcuts: a key that stops Computer Use
+
+- **New action "Stop Computer Use"** (Settings -> Extra -> Custom Shortcuts, or `claude-desktop --trigger-shortcut stop-computer-use`): a key of your own that stops Computer Use while Claude is working, as Escape does. Also for desktops where Escape does not stop it, such as GNOME and niri. Global only, unbound by default; Escape itself is unchanged.
+
+### Custom Shortcuts: a key that cancels Quick write (#394)
+
+- **New action "Cancel Quick write"** (Settings -> Extra -> Custom Shortcuts, or `claude-desktop --trigger-shortcut cancel-quick-write`): a key of your own that cancels a running Quick write on X11 and Wayland, for desktops where another program owns Escape. Nothing is typed and nothing is stored, whether you are still holding the key, the dictation is being cleaned up, a request is being written or a card is open. Global only, unbound by default; on sway and Hyprland bind the command in the compositor. Escape itself is unchanged.
 
 ### Computer Use on Umbriel (thanks @ToRvaLDz, #398)
 
@@ -15,6 +42,7 @@ All notable changes to the claude-desktop-extra packages will be documented in t
 - GNOME follows in a later release; other Wayland desktops keep Anthropic's refusal. `CDB_QUICK_WRITE_WAYLAND=0` switches it off, and `claude-desktop --diagnose` has a "Quick write" section.
 - **Computer Use on Hyprland and sway.** On Hyprland a request of a particular length no longer freezes the desktop for 1.5 seconds. The help text of "Escape stops Computer Use" was wrong for sway: with sway's default keyboard grouping Escape still reaches your apps.
 - Thanks to @OmiChrome, whose pull request #395 brought the first working dictation on KDE Plasma Wayland.
+- **Typing survives another program turning the accessibility switch off.** Quick write only copied the text from then on, for apps started after that. Every hold now turns the switch on again when it finds it off (sway, Hyprland, KDE Plasma).
 
 ### Transparent window: overlapping text and dark bands on 19.39161 (thanks @sidlikesgrapess, #396)
 
