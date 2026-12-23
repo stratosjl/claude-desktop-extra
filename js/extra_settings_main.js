@@ -635,6 +635,13 @@
     if (typeof jsonc === "boolean") return { value: jsonc, locked: true };
     return { value: __cdbEx_readFileKey(p.json, __cdbEx_CUGLOW_KEY) !== false, locked: false };
   }
+
+  // "Dictate anywhere" as upstream saved it for this profile, whatever session it
+  // was turned on in (for the Quick write panel, __cdbEx_qwUpstreamView); false when off, unset or unreadable.
+  function __cdbEx_qwDictating() {
+    var prefs = __cdbEx_readFileKey(_path.join(__cdbEx_paths().userData, "claude_desktop_config.json"), "preferences");
+    return !!prefs && prefs.sableOtterEnabled === true;
+  }
   if (process.platform === "linux") {
     globalThis.__cdbCuGlowEnabled = function () {
       try {
@@ -756,7 +763,7 @@
     };
   }
 
-  // The managed-config key catalog of Claude Desktop v18.19841.1 (245 keys), read out of the
+  // The managed-config key catalog of Claude Desktop v19.56994.1 (293 keys), read out of the
   // bundle's own schema (flat key, zod leaf type, scopes, title). Upstream drives
   // its 3P Setup wizard from that schema; we cannot reach it from here (it is
   // module-scoped in managedConfigSchemas.js since v18.19841.1), so this is a PINNED COPY and is therefore
@@ -801,6 +808,9 @@
     { key: "alwaysStartWithDefaultModel", kind: "bool", group: "connection", scope: "3p",
       label: "Always start with the default model",
       note: "New conversations open on the first model in the list and at the default effort, instead of remembering the user's last choice." },
+    { key: "modelAutoPickEnabled", kind: "bool", group: "connection", scope: "3p", dflt: false,
+      label: "Auto in the model menu",
+      lock: "public-undocumented (availableInVersion @next, added in v19.56994.1) for self-hosted sessions, so this page never writes it" },
     { key: "modelCatalogEnabled", kind: "bool", group: "connection", scope: "3p",
       label: "Model catalog metadata", dflt: true,
       note: "Fetches display names and capability metadata for the configured models. Off keeps the built-in labels and makes no catalog request." },
@@ -923,8 +933,6 @@
       label: "Re-run helper for silent refresh" },
     { key: "inferenceSessionLifetimeSec", kind: "int", group: "connection", scope: "3p",
       label: "Sign-in session lifetime (s)" },
-    { key: "allowOptionalClientAuth", kind: "bool", group: "connection", scope: "3p",
-      label: "Allow optional client-certificate fallback" },
     { key: "userContentRendererUrl", kind: "text", group: "connection", scope: "3p",
       label: "Artifact preview iframe origin" },
     { key: "loginSsoOrgDomain", kind: "text", group: "connection", scope: "1p",
@@ -985,6 +993,9 @@
     { key: "downloadsMirrorUrl", kind: "text", group: "connection", scope: "3p",
       label: "Trusted mirror for updates and files",
       lock: "upstream marks it public-undocumented and hidden in its own wizard (predicates.show returns false, added in v18.19841.1, availableInVersion @next), so this page never writes it" },
+    { key: "keepMirrorPreviews", kind: "bool", group: "connection", scope: "3p",
+      label: "File previews from the trusted mirror",
+      lock: "public-undocumented (availableInVersion @next, added in v19.56994.1) and hidden in upstream's own setup window, so this page never writes it" },
 
     // --- usage limits -------------------------------------------------------
     { key: "inferenceMaxTokensPerWindow", kind: "int", group: "limits", scope: "3p",
@@ -1007,9 +1018,6 @@
     { key: "codeSessionRetentionIncludeSshAndWsl", kind: "bool", group: "limits", scope: "3p",
       label: "Delete idle SSH and WSL Code sessions",
       note: "Deletes idle SSH and WSL sessions from this computer 7 days past the Code retention period (added in v18.19841.1, availableInVersion @next)." },
-    { key: "sessionRetentionHold", kind: "bool", group: "limits", scope: "3p",
-      label: "Suspend session deletion",
-      note: "Legal hold: pauses all three retention periods without clearing them." },
 
     // --- surfaces, sandbox & tools -----------------------------------------
     { key: "chatTabEnabled", kind: "bool", group: "sandbox", scope: "3p", label: "Chat tab" },
@@ -1042,8 +1050,6 @@
     { key: "quickEntryFileSharingEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: true,
       label: "Allow Quick Entry sharing of files open in other apps",
       note: "macOS-only upstream (finds the file through the Accessibility permission); no effect on Linux (available since v3.6556.1)." },
-    { key: "chatAdvancedFileAnalysisEnabled", kind: "bool", group: "sandbox", scope: "3p",
-      label: "Advanced file analysis in Chat" },
     { key: "autoModeEnabled", kind: "bool", group: "sandbox", scope: "3p", label: "Cowork Auto mode" },
     { key: "autoModeClassifierModel", kind: "text", group: "sandbox", scope: "3p",
       label: "Auto mode classifier model",
@@ -1130,6 +1136,9 @@
     { key: "overrideClaudeCodeSettings", kind: "json", group: "sandbox", scope: "3p",
       label: "Override Claude Code settings",
       lock: "public-undocumented and hidden in upstream's own wizard (availableInVersion @next, added in v18.35363.2) - sets aside managed settings on the person's computer" },
+    { key: "allowUncheckedShellCommands", kind: "bool", group: "sandbox", scope: "3p", dflt: false,
+      label: "Reserved setting 44 (allow unchecked shell commands)",
+      lock: "upstream titles it \"Reserved setting 44\" (public-undocumented, availableInVersion @next, added in v19.56994.1), so this page never writes it" },
     { key: "autoModeRules", kind: "json", group: "sandbox", scope: "3p",
       label: "Auto mode rules",
       note: "JSON object { allow, soft_deny, hard_deny, environment, classifyAllShell } for Auto mode: rule lists for what it allows, blocks unless asked, always blocks and trusts, plus whether it checks every shell command; at most 16,384 characters (added in v6.28899.2, availableInVersion @next)." },
@@ -1300,6 +1309,9 @@
     { key: "voiceModeEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: false,
       label: "Allow voice mode",
       lock: "public-undocumented (availableInVersion @next, added in v18.57950.2) for self-hosted sessions, so this page never writes it" },
+    { key: "voiceModeDefaultSpeed", kind: "enum", group: "sandbox", scope: "3p",
+      label: "Default voice speed", options: ["slow", "normal", "fast"],
+      lock: "public-undocumented (availableInVersion @next, added in v19.56994.1) for self-hosted sessions, so this page never writes it" },
     { key: "duetEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: false,
       label: "Allow Claude Duet",
       lock: "public-undocumented (availableInVersion @next, added in v19.28495.1) for self-hosted sessions, so this page never writes it" },
@@ -1318,6 +1330,9 @@
     { key: "artifactsCertifiedQueriesPlugin", kind: "text", group: "sandbox", scope: "3p",
       label: "Certified queries plugin (name@marketplace)",
       lock: "public-undocumented (availableInVersion @next, added in v19.39161.1) for self-hosted sessions, so this page never writes it" },
+    { key: "artifactsLiveSharingEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: false,
+      label: "Live sharing",
+      lock: "public-undocumented (availableInVersion @next, added in v19.56994.1) for self-hosted sessions, so this page never writes it" },
     { key: "skillScanningAllowedFingerprints", kind: "lines", group: "sandbox", scope: "3p",
       label: "Reserved setting 28 (skill scanning allowed fingerprints)",
       lock: "upstream titles it \"Reserved setting 28\" (public-undocumented, availableInVersion @next, added in v18.57950.2) for self-hosted sessions, so this page never writes it" },
@@ -1345,6 +1360,9 @@
     { key: "iosSimulatorEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: false,
       label: "Allow the iOS Simulator",
       note: "macOS 15 or later with Xcode only; no effect on Linux (added in v19.9903.0)." },
+    { key: "deviceSharingEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: false,
+      label: "Allow sharing simulators with phones",
+      lock: "public-undocumented (availableInVersion @next, added in v19.56994.1) for self-hosted sessions, so this page never writes it" },
     { key: "ExtensionSettings", kind: "json", group: "sandbox", scope: "both",
       label: "Administrator setting (browser extension policy)",
       lock: "internal-only upstream (hidden in its own wizard, read from the device's own configuration, availableInVersion @next in v5.1231.0), so this page never writes it" },
@@ -1371,6 +1389,9 @@
       lock: "an MCP server entry can start a process, so it is read-only here - deploy it through /etc/claude-desktop/managed-settings.json" },
     { key: "isLocalDevMcpEnabled", kind: "bool", group: "connectors", scope: "both",
       label: "Allow user-added MCP servers", dflt: true },
+    { key: "strictPluginOnlyCustomization", kind: "lines", group: "connectors", scope: "3p",
+      label: "Block MCP servers from users' and repositories' Claude Code files",
+      note: "One name per line; upstream accepts skills, agents, hooks and mcp, but only mcp has an effect (added in v19.56994.1, availableInVersion @next)." },
     { key: "allowedPluginMcpServers", kind: "json", group: "connectors", scope: "3p",
       label: "Allowed plugin MCP servers",
       note: "JSON array of { serverUrl } patterns, with * wildcards, that a plugin's remote MCP server must match. Up to 100 entries; an empty array blocks them all." },
@@ -1382,6 +1403,10 @@
     { key: "mcpWriteToolsAlwaysAllowEnabled", kind: "bool", group: "connectors", scope: "3p", dflt: true,
       label: "Allow persistent approvals for write tools",
       note: "When false, users cannot choose Always allow outside Code for connector tools not marked read-only (added in v19.9903.0)." },
+    { key: "mcpAlwaysAllowOnToolChange", kind: "json", group: "connectors", scope: "3p",
+      label: "Always allow when a tool changes",
+      note: "JSON object of MCP server name to \"keep\" or \"ask\".",
+      lock: "public-undocumented (availableInVersion @next, added in v19.56994.1) for self-hosted sessions, so this page never writes it" },
     { key: "mcpScheduledTaskApprovalLifetimeDays", kind: "int", group: "connectors", scope: "3p", max: 3650,
       label: "Scheduled-task tool approval lifetime (days)",
       note: "How many days a scheduled task may reuse a lasting MCP-tool approval before it asks again; blank changes nothing. Upstream also accepts 0 to remove the lasting option, which this page cannot write (available since v2.7032.0)." },
@@ -1525,6 +1550,9 @@
     { key: "windowTitleNamesEnabled", kind: "bool", group: "appearance", scope: "1p", dflt: true,
       label: "Show names in window titles",
       note: "Off keeps conversation and session names out of window titles (signed-in claude.ai installs only; added in v19.28495.1, availableInVersion @next)." },
+    { key: "screenThemesEnabled", kind: "bool", group: "appearance", scope: "1p", dflt: false,
+      label: "Allow screen themes",
+      note: "Lets people turn on a theme that records this computer's screen to redraw it; signed-in claude.ai installs only (added in v19.56994.1, availableInVersion @next)." },
     { key: "deploymentLogo", kind: "text", group: "appearance", scope: "3p",
       label: "Deployment logo",
       note: "PNG image as a data:image/png;base64,... URI (at most 32,768 characters) shown beside the Organization announcement (added in v5.11492.0, availableInVersion @next)." },
@@ -2829,7 +2857,7 @@
   // Every text for the page goes through __cdbEx_qwText: no control or bidi
   // characters, the home directory as "~", other absolute paths as their name.
   var __cdbEx_QW_DESKTOPS = { sway: "sway", hyprland: "Hyprland", niri: "niri", kde: "KDE Plasma", gnome: "GNOME" };
-  var __cdbEx_QW_BACKENDS = { "kwin-portal-bridge": "kde", "gnome-portal-bridge": "gnome" };
+  var __cdbEx_QW_BACKENDS = { "kwin-portal-bridge": "kde" };
   var __cdbEx_QW_ROLES = { dictate: "Dictate", talk: "Speak", card: "Type" };
   // Both longer than the adapter's own limits, so its answer arrives: it may
   // have to start and activate a helper first, and gives a step 120 s (the user
@@ -2876,8 +2904,87 @@
   function __cdbEx_qwDot(t) { return /[.!?]$/.test(t) ? t : t + "."; }
   function __cdbEx_qwHas(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
 
+  // --- Anthropic's own Wayland route, switched on early -----------------------
+  // Where that route is the only candidate (status().upstream: GNOME, and KDE
+  // where the adapter does not serve) upstream waits for its rollout flag. The
+  // panel offers one opt-in switch for it, off by default. It is NOT a setting of
+  // its own: on is the entry Settings > Extra > Anthropic writes for that flag
+  // (growthbookOverrides in claude-desktop-extra.json, applied by
+  // js/growthbook_overrides.js), off removes that entry. No gate is rewritten,
+  // and without the entry the flag is whatever Anthropic serves.
+  //
+  // Precedence, as for every flag: claude-desktop-extra.jsonc, then the .json,
+  // then the account's rollout. A value in the .jsonc locks the switch and is
+  // never written; a `false` made on the Anthropic page is named before the
+  // switch replaces it.
+  //
+  // null where the switch could do nothing: another desktop, or Anthropic has
+  // the flag on for the account and nothing here overrides it. With an `on` of
+  // ours as well, Off only removes that entry and with it this switch.
+  var __cdbEx_QW_FLAG = "3834698282";
+  function __cdbEx_qwRollout(st) {
+    var gb = __cdbEx_gb();
+    if (st.wayland !== true || st.provided === true || st.upstream !== true || !gb || !__cdbEx_knownId(__cdbEx_QW_FLAG)) return null;
+    var p = __cdbEx_paths(), server = null, effective = null;
+    try { server = gb.server(); effective = gb.effective(); } catch (e) {}
+    function flagOn(map) { var e = map && map[__cdbEx_QW_FLAG]; return !!e && e.on === true; }
+    // Read like the override hook does: null is no override, any other value
+    // that is not a boolean counts as on.
+    function own(file) {
+      var o = __cdbEx_readFileOverrides(file);
+      return __cdbEx_qwHas(o, __cdbEx_QW_FLAG) ? o[__cdbEx_QW_FLAG] : undefined;
+    }
+    var jsonc = own(p.jsonc), json = own(p.json);
+    var locked = jsonc !== undefined, mine = locked ? jsonc : json;
+    if (mine === undefined && flagOn(server)) return null;
+    var follow = mine === undefined || mine === null;
+    var on = follow ? flagOn(server) : mine !== false;
+    var running = effective ? flagOn(effective) : null; // null: no flags loaded yet
+    var line = on ? "On." : follow ? (server ? "Off. Anthropic has not switched it on for your account." : "Off. Anthropic decides.") : "Off, forced off by your own override.";
+    if (locked) line = (on ? "On" : "Off") + ". Set in claude-desktop-extra.jsonc, edit that file to change it.";
+    else if (mine === false) line += " Switching it on replaces that override.";
+    else if (!follow && flagOn(server)) line = "On. Anthropic has it on for your account too: switching it off here changes nothing and only removes this switch.";
+    return { on: on, locked: locked, running: running, pending: running !== null && running !== on, line: line };
+  }
+  function __cdbEx_qwSetUpstream(on) {
+    if (typeof on !== "boolean") return { ok: false, error: "on must be a boolean" };
+    var now = __cdbEx_qwStatus().rollout;
+    if (!now) return { ok: false, error: "this switch is not offered on this desktop" };
+    if (now.locked) return { ok: false, error: "set in claude-desktop-extra.jsonc" };
+    if (now.on !== on) {
+      var res = on ? __cdbEx_handlers["cdb-flags:set"](__cdbEx_QW_FLAG, true) : __cdbEx_handlers["cdb-flags:unset"](__cdbEx_QW_FLAG);
+      if (!res.ok) return { ok: false, error: __cdbEx_qwText(res.error) };
+      __cdbEx_qwLog("Anthropic's own Wayland version switched " + (on ? "on" : "off, back to Anthropic's rollout"));
+    }
+    return __cdbEx_qwStatus();
+  }
+  // KDE is asked for first, as upstream does. Upstream starts listening, and with
+  // it writes the GNOME extension or asks KDE, as soon as flag and "Dictate
+  // anywhere" are both on: no further step where the latter is on already.
+  function __cdbEx_qwUpstreamView(v, rollout) {
+    var kde = /(^|:)kde(:|$)/i.test(process.env.XDG_CURRENT_DESKTOP || "");
+    v.desktop = __cdbEx_QW_DESKTOPS[kde ? "kde" : "gnome"];
+    var already = rollout.running !== true && __cdbEx_qwDictating();
+    v.icon = true;
+    v.rollout = rollout;
+    v.intro = "Quick write on this desktop is Anthropic's own. Anthropic has not released it for everybody yet and switches it on per account. This switch turns it on for you before that.";
+    v.lines = [
+      "It is Anthropic's code. Claude Desktop Extra adds nothing to it, and Quick write itself must be available for your account.",
+      kde ? "It uses the desktop's portals. " + (already ? "Dictate anywhere is already on in this profile, so KDE asks for permission as soon as this switch applies." : "While Dictate anywhere is on, KDE asks for permission.") + " In a test on Plasma 6.7 it typed into GTK apps and only copied the text in a KDE app (KWrite)."
+        : "It needs GNOME Shell 46 to 50. " + (already ? "Dictate anywhere is already on in this profile, so Claude installs Anthropic's GNOME Shell extension, Claude Dictation, as soon as this switch applies."
+          : "While Dictate anywhere is on, Claude installs Anthropic's GNOME Shell extension, Claude Dictation. If it is already on, that happens as soon as this switch applies.") + " Log out and in once after that.",
+      "Claude reads this switch when it starts and about once an hour. Restart Claude to apply it now.",
+      "Off leaves the decision to Anthropic. " + (kde ? "" : "It does not remove the GNOME Shell extension; this command does: gnome-extensions uninstall dictation+local@claude.com. ") + "Saved for this profile in claude-desktop-extra.json, as flag " + __cdbEx_QW_FLAG + ", the same entry as in Settings > Extra > Anthropic."
+    ];
+    // For the place where upstream's section is missing although the flag is on.
+    v.missing = kde ? "Anthropic's Quick write is switched on, but Claude does not offer it here."
+      : "Anthropic's Quick write is switched on, but Claude does not offer it here. It needs GNOME Shell 46 to 50 and an account with Quick write.";
+    return v;
+  }
+
   // `icon`: the adapter serves this session (status().provided), so Quick write
-  // here is ours and is marked as such, also with nothing else to say.
+  // here is ours and is marked as such, also with nothing else to say; or
+  // Anthropic's own route waits for its rollout and the switch is offered.
   // `attention` is the reason for the dot on the mark ("" = no dot).
   function __cdbEx_qwView(st) {
     var q = globalThis.__cdbQuickWrite;
@@ -2898,7 +3005,14 @@
     v.desktop = name;
     v.running = st.running === true;
     v.icon = st.provided === true;
-    if (v.icon) v.intro = "Quick write on Wayland is provided by Claude Desktop Extra. Anthropic's build supports it on X11 only.";
+    // Anthropic's own Wayland version is the one that can run here (GNOME, KDE
+    // Plasma below 6.6): nothing of ours but the switch for its rollout.
+    if (!v.icon && st.upstream === true) {
+      v.state = "upstream"; v.running = false;
+      var rollout = __cdbEx_qwRollout(st);
+      return rollout ? __cdbEx_qwUpstreamView(v, rollout) : v;
+    }
+    if (v.icon) v.intro = "Quick write on this desktop is provided by Claude Desktop Extra, not by Anthropic.";
 
     // The reason of an earlier try means nothing once a helper runs.
     var off = st.failed === true || st.usable === false || !backend || (!!caps && caps.keys === "none") || (!!why && !v.running);
@@ -2932,7 +3046,7 @@
       else if (!backend || (caps && caps.keys === "none")) {
         // Only what the adapter says it can serve; without that list, no claim.
         var on = __cdbEx_qwTexts(st.supported, 12);
-        if (on.length) v.help.push("It works on " + (on.length > 1 ? on.slice(0, -1).join(", ") + " and " + on[on.length - 1] : on[0]) + ", and in X11 sessions.");
+        if (on.length) v.help.push("Claude Desktop Extra serves it on " + (on.length > 1 ? on.slice(0, -1).join(", ") + " and " + on[on.length - 1] : on[0]) + ", and in X11 sessions.");
       } else if (st.failed === true) v.help.push("Turn Dictate anywhere off and on again, or restart Claude.");
       if (!v.setup.length) v.help.push("For a report, run in a terminal: claude-desktop --diagnose");
     }
@@ -5300,6 +5414,7 @@
     // Quick write on Wayland: shown inside upstream's own settings section.
     "cdb-quick-write:status": function () { return __cdbEx_qwStatus(); },
     "cdb-quick-write:recheck": function () { return __cdbEx_qwRecheck(); },
+    "cdb-quick-write:set-upstream": function (on) { return __cdbEx_qwSetUpstream(on); },
     "cdb-quick-write:run-setup": __cdbEx_withSender(function (ev, id) { return __cdbEx_qwRunSetup(ev && ev.sender, id); }),
     "cdb-cu-status:reset-screen-sharing": function () {
       return __cdbEx_cusReset().then(null, function (e) { return { ok: false, error: (e && e.message) || String(e) }; });

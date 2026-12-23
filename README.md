@@ -96,7 +96,7 @@ sudo apt install claude-desktop-extra
 
 It replaces Anthropic's own `claude-desktop` package if installed (same files). The local Cowork VM tools come in as `Recommends`; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_19.39161.7-5_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_19.56994.1-2_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
 </details>
 
 <a name="fedora--rhel-dnf-repository"></a>
@@ -111,7 +111,7 @@ sudo dnf install claude-desktop-extra
 
 The local Cowork VM tools come in as weak deps; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-19.39161.7-5.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-19.56994.1-2.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
 </details>
 
 <a name="nixos--nix"></a>
@@ -134,7 +134,7 @@ A background display for Claude: `programs.claude-desktop-extra.backgroundDispla
 Works on standard and immutable distros (Bazzite, Silverblue/Kinoite, SteamOS, Universal Blue). The `claude://` handler for sign-in registers itself on first launch.
 
 ```bash
-wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-19.39161.7-5-x86_64.AppImage
+wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-19.56994.1-2-x86_64.AppImage
 chmod +x Claude_Desktop-*-x86_64.AppImage && ./Claude_Desktop-*-x86_64.AppImage
 ```
 
@@ -274,17 +274,29 @@ Global hotkey popup (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>) on the mon
 
 ## Quick write
 
-Hold a key in any app, speak, and Claude types the text at your cursor. Anthropic's build offers it on X11 only; here all three modes (Dictate, Speak, Type) also work on Wayland:
+Hold a key in any app, speak, and Claude types the text at your cursor. Anthropic offers it on X11, and on some Wayland desktops only to accounts it has switched it on for. Here all three modes (Dictate, Speak, Type) also work on these Wayland desktops:
 
 | Session | Quick write |
 |---------|-------------|
 | X11 | as Anthropic ships it |
 | Wayland: KDE Plasma 6.6+ | supported; Plasma asks once for keyboard control |
 | Wayland: sway, Hyprland | supported |
-| Wayland: GNOME | not yet |
+| Wayland: GNOME 46 to 50 | Anthropic's own version, when Anthropic has switched it on for your account or you [switch it on early](docs/quick-write.md#switching-anthropics-version-on-early); it installs a GNOME Shell extension |
 | Wayland: niri, COSMIC, others | not supported |
 
-Turn it on in Settings → Desktop app → Quick write. On Wayland a small rainbow **Extra** button beside that section opens a panel made for your desktop: what differs from X11 there, any key that could not be set, and the setup steps still open on this machine, each with the command to copy, a **Run** button where Claude can do the step for you, and **Check again**.
+### What this package changes on Wayland, and why
+
+Anthropic supports Quick write on Linux under X11. Its build also contains a Wayland version for GNOME and KDE Plasma, which Anthropic switches on per account. This package keeps Anthropic's version wherever it types, and adds its own only where there is none or it falls back to copying:
+
+| Desktop | Anthropic's own Wayland version | What this package does |
+|---------|---------------------------------|------------------------|
+| sway, Hyprland | none | Adds its own: a bundled helper sets the hold keys, places the listening bar and types the text |
+| KDE Plasma 6.6+ | Types in GTK apps. In a KDE app (KWrite) it only copies the text: KDE apps describe their text fields only while Plasma's accessibility support is on, it is off by default, and Anthropic's version does not turn it on. With accessibility support on and KDE's on-screen keyboard service (`plasma-keyboard`, the default on Fedora) running, dictations were cancelled or ended with "The cursor moved, so nothing was typed" | Uses its own instead. It turns accessibility support on while Quick write runs and restores your setting afterwards, so the text is typed in KDE and GTK apps alike. Only one of the two versions ever runs |
+| GNOME 46 to 50 | Types, through a GNOME Shell extension it installs | Changes nothing in it. Adds a switch, off by default, that turns it on before Anthropic has done so for your account |
+
+The KDE and GNOME results are from tests of v19.56994.1 on Plasma 6.7 and GNOME 48. To use Anthropic's version on KDE Plasma anyway, see [Turning the Wayland support off](docs/quick-write.md#turning-the-wayland-support-off).
+
+Turn it on in Settings → Desktop app → Quick write. On KDE Plasma, sway and Hyprland a small rainbow **Extra** button beside that section opens a panel made for your desktop: what differs from X11 there, any key that could not be set, and the setup steps still open on this machine, each with the command to copy, a **Run** button where Claude can do the step for you, and **Check again**.
 
 When another app has taken Escape, give **Cancel Quick write** a key of your own under Settings → Extra → [Custom Shortcuts](docs/custom-shortcuts.md#cancel-quick-write). `claude-desktop --diagnose` has a Quick write section. Setup and limits: [docs/quick-write.md](docs/quick-write.md).
 

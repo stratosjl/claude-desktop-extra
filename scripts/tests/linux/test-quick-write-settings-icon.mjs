@@ -11,6 +11,9 @@
  *           absent, throwing, X11, each desktop, refusals, setup steps,
  *           recheck and Run (id only, tampered, unknown, run:false, twice,
  *           failing), foreign senders, win32.
+ * [rollout] the switch for Anthropic's own Wayland route, through the REAL flag
+ *           override layer (js/growthbook_overrides.js): off changes nothing, on
+ *           equals the manual override, precedence, where it is not offered.
  * [main]    where the page script is injected; the compiled patch is
  *           idempotent and refuses a stale injection.
  * [page]    headless Chromium, one iframe per scenario, on a DOM and fiber
@@ -39,7 +42,7 @@ const nodeRequire = createRequire(import.meta.url);
 
 // The real bridge wired to the real handlers. `qw` becomes the adapter global.
 // `answer` is what the user clicks in the native question (1 = Run, 0 = Cancel).
-function rig({ qw, platform = "linux", url = "https://claude.ai/settings/desktop", answer = 1, home, winState = {}, noParent = false } = {}) {
+function rig({ qw, platform = "linux", url = "https://claude.ai/settings/desktop", answer = 1, home, winState = {}, noParent = false, desktop, gb = false, files = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cdb-qw-"));
   const handlers = {}, diags = [], calls = [], asked = [], waits = [];
   const sender = { getURL: () => url, isDestroyed: () => false };
@@ -53,7 +56,7 @@ function rig({ qw, platform = "linux", url = "https://claude.ai/settings/desktop
   };
   const sb = {
     require: (m) => (m === "electron" ? electron : nodeRequire(m)),
-    process: { platform, env: { HOME: home || dir }, pid: process.pid, getuid: () => 1000, versions: process.versions, once: () => {}, on: () => {}, resourcesPath: dir },
+    process: { platform, env: { HOME: home || dir, ...(desktop && { XDG_CURRENT_DESKTOP: desktop }) }, pid: process.pid, getuid: () => 1000, versions: gb ? { ...process.versions, electron: "45.0.0" } : process.versions, once: () => {}, on: () => {}, resourcesPath: dir },
     console: { log() {}, warn() {}, error() {} }, setTimeout: (fn, ms) => { waits.push(ms); return setTimeout(fn, ms); }, clearTimeout, setImmediate, Buffer, URL,
   };
   sb.globalThis = sb;
@@ -62,6 +65,8 @@ function rig({ qw, platform = "linux", url = "https://claude.ai/settings/desktop
   const ctx = vm.createContext(sb);
   // skip(ms) moves the module's clock: the rest between two runs of a step.
   const skip = vm.runInContext("(function () { var now = Date.now, off = 0; Date.now = function () { return now() + off; }; return function (ms) { off += ms; }; })()", ctx);
+  for (const [name, text] of Object.entries(files || {})) writeFileSync(join(dir, name === "config" ? "claude_desktop_config.json" : "claude-desktop-extra." + name), text);
+  if (gb) vm.runInContext(src("growthbook_overrides.js"), ctx);
   vm.runInContext(src("sender_guard.js"), ctx);
   vm.runInContext(src("extra_settings_main.js"), ctx);
   let api = null;
@@ -69,14 +74,14 @@ function rig({ qw, platform = "linux", url = "https://claude.ai/settings/desktop
     contextBridge: { exposeInMainWorld: (_n, a) => { api = a; } },
     ipcRenderer: { invoke: async (ch, ...a) => { calls.push([ch, ...a]); return handlers[ch] ? handlers[ch]({ sender }, ...a) : { ok: false, error: "no handler " + ch }; } },
   }) }));
-  rmSync(dir, { recursive: true, force: true });
+  if (!gb) rmSync(dir, { recursive: true, force: true });
   // A bridge without the methods answers an empty view: the checks below fail
   // one by one instead of the harness dying on the first.
   const raw = api, none = async () => ({ setup: [], problems: [], lines: [], marks: {}, help: "" });
   api = Object.assign({ quickWriteStatus: none, quickWriteRecheck: none, quickWriteRunSetup: none }, raw);
   // `direct` skips the bridge: what a tampered preload could send.
   const direct = async (ch, ...a) => (handlers[ch] ? handlers[ch]({ sender }, ...a) : {});
-  return { api, raw, direct, diags, calls, asked, win, skip, waits };
+  return { api, raw, direct, diags, calls, asked, win, skip, waits, dir, sb };
 }
 const plain = (v) => JSON.parse(JSON.stringify(v)); // what IPC delivers
 
@@ -84,7 +89,9 @@ const caps = (o) => Object.assign({ keys: "modifier", stray: true, swallow: true
 const st = (o) => Object.assign({ provided: true, usable: true, wayland: true, backend: "wlroots-bridge", desktop: "sway", started: true, running: true, failed: false, reason: "",
   refused: {}, error: "", axLease: true, locked: false, caps: caps() }, o);
 const KDE = { backend: "kwin-portal-bridge", desktop: "kde" };
-const GNOME = { backend: "gnome-portal-bridge", desktop: "gnome" };
+// No helper of ours serves GNOME (that is Anthropic's route). It only stands in
+// for "a desktop whose keys are set in its own dialog", which the panel can show.
+const GNOME = { backend: "a-helper", desktop: "gnome" };
 const CMD = "kwriteconfig6 --file kwinrc --group Xwayland --key XwaylandEavesdrops Modifiers && echo '<img src=x onerror=\"window.__xss=1\">'";
 const NOTES = ["The keys reach Claude through XWayland.", "Letters typed with Right Shift do not cancel a recording.", "Paste asks once.", "Accessibility is switched on.", "Note five.", "Note six.", "Note seven."];
 const STEPS = [{ id: "xwayland-keys", text: "Let Plasma pass modifier keys to X11 apps.", command: CMD, run: true },
@@ -105,6 +112,8 @@ const CASES = {
   refused: st({ ...KDE, refused: { card: "Right Alt is already used", bogus: "x" } }),
   error: st({ ...KDE, error: "the key watcher restarted" }),
   unavailable: st({ provided: false, usable: false, backend: "", desktop: "", running: false, reason: "Quick write has no support for this Wayland desktop (cosmic)", caps: null, supported: ["sway", "Hyprland", "KDE Plasma 6.6 or newer"] }),
+  // GNOME since v19.56994.1: Anthropic's own version, always.
+  upstream: st({ provided: false, upstream: true, usable: false, backend: "", desktop: "", running: false, reason: "Quick write on GNOME is Anthropic's own version, Claude Desktop Extra adds nothing to it", caps: null, supported: ["sway"] }),
   unlisted: st({ provided: false, usable: false, backend: "", desktop: "", running: false, reason: "", caps: null }),
   dead: st({ running: false, failed: true, reason: "wlroots-bridge failed 3 times (exit 1)" }),
   notnow: st({ running: false, usable: false, temporary: true, reason: "the Quick write keys cannot be set right now", caps: { keys: "none" }, refused: { dictate: "The desktop did not take the key." } }),
@@ -125,10 +134,11 @@ await runSuite(async () => {
   const v = views;
   const said = (o) => [].concat(o.problems, o.help, o.lines);
   r.ok(v.x11.ok === true && v.x11.state === "x11" && v.x11.icon === false && !said(v.x11).length && !Object.keys(v.x11.marks).length, "X11: no icon, nothing to say");
-  const INTRO = "Quick write on Wayland is provided by Claude Desktop Extra. Anthropic's build supports it on X11 only.";
+  const INTRO = "Quick write on this desktop is provided by Claude Desktop Extra, not by Anthropic.";
   r.ok(v.bare.state === "running" && v.bare.icon && !said(v.bare).length && v.bare.intro === INTRO && !v.bare.attention, "a helper with nothing to report: the mark, the constant line, no invented one");
-  r.ok(Object.values(v).every((x) => x.icon === (x.intro === INTRO) && (x.icon || [v.x11, v.unavailable, v.unlisted].includes(x))) && !v.unavailable.icon && !v.unlisted.icon && !v.unavailable.intro,
+  r.ok(Object.values(v).every((x) => x.icon === (x.intro === INTRO) && (x.icon || [v.x11, v.unavailable, v.unlisted, v.upstream].includes(x))) && !v.unavailable.icon && !v.unlisted.icon && !v.unavailable.intro,
     "marked exactly where the adapter serves the session, with the constant line");
+  r.ok(v.upstream.ok === true && v.upstream.state === "upstream" && !v.upstream.icon && !v.upstream.intro && !said(v.upstream).length && !v.upstream.recheck && !v.upstream.attention, "Anthropic's own version serves the desktop: no mark and nothing said", JSON.stringify(v.upstream));
   for (const p of [undefined, false, "yes", 1]) r.ok((await rig({ qw: { status: () => st({ provided: p }) } }).api.quickWriteStatus()).icon === false, "provided " + JSON.stringify(p) + ": no mark");
   r.ok(v.blocked.state === "idle" && v.blocked.icon && v.blocked.attention === "A step is needed on this desktop." && v.blocked.setup.length === 1 && v.blocked.recheck && !v.blocked.problems.length && !v.blocked.help.length,
     "usable:false with an open step: the step is the message, not an off reason", JSON.stringify(v.blocked));
@@ -144,11 +154,11 @@ await runSuite(async () => {
   r.ok(Object.keys(v.refused.marks).join() === "card" && /Right Alt is already used\.$/.test(v.refused.marks.card) && v.refused.problems.join() === "Type key does not work: Right Alt is already used.", "a refused key marks only its row");
   r.ok(v.error.problems.join() === "Last problem: the key watcher restarted.", "the last error is shown");
   r.ok(v.unavailable.state === "unavailable" && !v.unavailable.recheck && v.unavailable.problems[0] === "Quick write has no support for this Wayland desktop (cosmic)." &&
-    v.unavailable.help[0] === "It works on sway, Hyprland and KDE Plasma 6.6 or newer, and in X11 sessions." && /--diagnose$/.test(v.unavailable.help[1]), "unsupported desktop: the reason, the adapter's own list, the report command", JSON.stringify(v.unavailable.help));
-  r.ok(v.unlisted.help.length === 1 && !/works on/.test(JSON.stringify(v.unlisted)), "without that list no desktop is claimed to work");
+    v.unavailable.help[0] === "Claude Desktop Extra serves it on sway, Hyprland and KDE Plasma 6.6 or newer, and in X11 sessions." && /--diagnose$/.test(v.unavailable.help[1]), "unsupported desktop: the reason, the adapter's own list, the report command", JSON.stringify(v.unavailable.help));
+  r.ok(v.unlisted.help.length === 1 && !/serves it on/.test(JSON.stringify(v.unlisted)), "without that list no desktop is claimed to work");
   r.ok(v.dead.state === "unavailable" && v.dead.recheck && /^Quick write is off: wlroots-bridge failed/.test(v.dead.problems[0]) && /off and on again/.test(v.dead.help[0]) && !v.dead.lines.length, "a helper that gave up: the reason and what to do");
   r.ok(v.notnow.state === "unavailable" && v.notnow.recheck && v.notnow.problems[0] === "Quick write is off: the Quick write keys cannot be set right now." && /tries again when you open these settings/.test(v.notnow.help[0]) &&
-    !/works on/.test(JSON.stringify(v.notnow)) && /did not take the key/.test(v.notnow.marks.dictate), "keys refused for now: the reason, that it is tried again, no list of other desktops", JSON.stringify(v.notnow));
+    !/serves it on/.test(JSON.stringify(v.notnow)) && /did not take the key/.test(v.notnow.marks.dictate), "keys refused for now: the reason, that it is tried again, no list of other desktops", JSON.stringify(v.notnow));
   r.ok(v.nokeys.state === "unavailable" && /held key/.test(v.nokeys.problems[0]), "no hold key: unavailable");
   const dots = Object.keys(v).filter((k) => v[k].attention).sort().join();
   r.ok(dots === "blocked,dead,kdeStep,nokeys,notnow,oneStep,refused,unavailable,unlisted" && v.kdeStep.attention === "A step is needed on this desktop." && v.refused.attention === "A key does not work here." && v.dead.attention === "Quick write is off here.",
@@ -326,12 +336,109 @@ await runSuite(async () => {
     r.ok((await rig({ qw: { status: () => CASES.kde }, url }).api.quickWriteStatus()).ok === false, "rejected sender " + url);
   r.ok(/Linux only/.test((await rig({ qw: { status: () => CASES.kde }, platform: "win32" }).api.quickWriteStatus()).error), "win32: a plain refusal");
 
+  // ------------------------------------------------------------- [rollout]
+  r.section("[rollout] the switch for Anthropic's own Wayland version, off by default");
+  {
+    const FLAG = "3834698282", SERVED = { [FLAG]: { on: false, value: false, source: "defaultValue" }, 111: { on: true, value: 1 } };
+    const served = (on) => ({ ...SERVED, [FLAG]: { on, value: on, source: "force" } });
+    const json = (g) => { try { return JSON.parse(readFileSync(join(g.dir, "claude-desktop-extra.json"), "utf8")); } catch { return null; } };
+    const drop = [];
+    // One app run: the flags are read (`map`; null = not yet) as upstream's store does.
+    const app = (o = {}, map = SERVED) => {
+      const g = rig({ gb: true, desktop: "ubuntu:GNOME", qw: { status: () => o.st || CASES.upstream }, ...o });
+      drop.push(g.dir);
+      g.load = (m) => g.sb.__cdbApplyGbOverrides(m);
+      if (map) g.flags = g.load(map);
+      return g;
+    };
+    const look = async (g) => plain(await g.api.quickWriteStatus());
+    const brief = (x) => x.rollout ? [x.rollout.on, x.rollout.locked, x.rollout.running, x.rollout.pending] : null;
+    const same = (a, b, what) => r.ok(JSON.stringify(a) === JSON.stringify(b), what, JSON.stringify(a));
+
+    let g = app(), a = await look(g);
+    same([g.flags[FLAG] === SERVED[FLAG], json(g)], [true, null], "off, the default: the app gets Anthropic's own answer for the flag, the very object, and nothing is saved");
+    same([a.state, a.icon, a.desktop, a.attention, a.setup.length, a.recheck, brief(a)], ["upstream", true, "GNOME", "", 0, false, [false, false, false, false]], "GNOME, not rolled out: the mark and the switch, off, no dot");
+    r.ok(/Anthropic's own/.test(a.intro) && /not released it for everybody/.test(a.intro) && /Shell 46 to 50/.test(a.lines.join()) && /Log out and in once/.test(a.lines.join()) && /Restart Claude/.test(a.lines.join()) && /claude-desktop-extra\.json,/.test(a.lines.join()),
+      "it says whose code it is, that it is not released, the versions, the extension, the login, the restart and where it is saved");
+    const REMOVE = "gnome-extensions uninstall dictation+local@claude.com";
+    r.ok(a.lines.length === 4 && a.lines[3].includes("does not remove the GNOME Shell extension; this command does: " + REMOVE + ". ") && readFileSync(join(ROOT, "docs/quick-write.md"), "utf8").includes("`" + REMOVE + "`"),
+      "it says that off leaves the extension installed, with the command the docs give", a.lines[3]);
+    views.rolloutOff = a;
+    a = plain(await g.api.quickWriteSetUpstream(true));
+    same([brief(a), json(g)], [[true, false, false, true], { growthbookOverrides: { [FLAG]: true } }], "on: saved as the flag's override, not applied yet in the running app");
+    views.rolloutPending = a;
+    const on = g.load(SERVED);
+    const manual = app({ files: { json: JSON.stringify({ growthbookOverrides: { [FLAG]: true } }) } });
+    same([on[FLAG], on[111] === SERVED[111]], [manual.flags[FLAG], true], "the next flag read has it on, equal to the manual override, and no other flag moved");
+    same(on[FLAG].on, true, "the flag is on");
+    a = await look(g);
+    same(brief(a), [true, false, true, false], "applied: nothing pending");
+    views.rolloutOn = a;
+    a = plain(await g.api.quickWriteSetUpstream(false));
+    same([brief(a), json(g)], [[false, false, true, true], {}], "off again: the entry is gone, pending until the next flag read");
+    r.ok(g.load(SERVED)[FLAG] === SERVED[FLAG], "and the app gets Anthropic's own answer again");
+    r.ok(g.diags.some((d) => /switched on$/.test(d)) && g.diags.some((d) => /switched off/.test(d)), "both changes are in the log");
+
+    g = app({ files: { json: JSON.stringify({ activeTheme: "x", growthbookOverrides: { 5: true } }) } });
+    await g.api.quickWriteSetUpstream(true); await g.api.quickWriteSetUpstream(false);
+    same(json(g), { activeTheme: "x", growthbookOverrides: { 5: true } }, "other settings and overrides survive on and off");
+
+    same(brief(await look(manual)), [true, false, true, false], "an override made under Settings > Extra > Anthropic shows as on");
+    g = app({ files: { json: JSON.stringify({ growthbookOverrides: { [FLAG]: false } }) } }, served(true));
+    a = await look(g);
+    r.ok(JSON.stringify(brief(a)) === "[false,false,false,false]" && /forced off by your own override\. Switching it on replaces/.test(a.rollout.line), "one that forces it off is named, also where Anthropic has it on", a.rollout && a.rollout.line);
+    await g.api.quickWriteSetUpstream(false);
+    same(json(g), { growthbookOverrides: { [FLAG]: false } }, "off while it is off changes nothing");
+    for (const [val, want] of [[true, true], [false, false]]) {
+      const text = "{ // mine\n  \"growthbookOverrides\": { \"" + FLAG + "\": " + val + ", } }\n";
+      g = app({ files: { jsonc: text, json: JSON.stringify({ growthbookOverrides: { [FLAG]: !val } }) } });
+      a = await look(g);
+      const set = plain(await g.api.quickWriteSetUpstream(!val)), direct = plain(await g.direct("cdb-quick-write:set-upstream", !val));
+      same([brief(a), g.flags[FLAG].on, set.ok, direct.ok, readFileSync(join(g.dir, "claude-desktop-extra.jsonc"), "utf8") === text, json(g)?.growthbookOverrides?.[FLAG]], [[want, true, want, false], want, false, false, true, !val],
+        "claude-desktop-extra.jsonc says " + val + ": it wins, the switch is locked and neither file is written");
+      if (!val) views.rolloutLocked = a;
+    }
+
+    // Upstream listens, and installs, once the flag AND "Dictate anywhere" are on.
+    const pref = (v) => ({ config: JSON.stringify({ preferences: { sableOtterEnabled: v } }) });
+    const NOW = /already on in this profile, so Claude installs .* as soon as this switch applies\./, EITHER = /While Dictate anywhere is on, Claude installs .* If it is already on, that happens as soon as this switch applies\./;
+    for (const [label, files, want] of [["on", pref(true), NOW], ["off", pref(false), EITHER], ["not saved", null, EITHER], ["unreadable", { config: "{" }, EITHER], ["not a boolean", pref("yes"), EITHER]]) {
+      const text = (await look(app({ files }))).lines[1];
+      r.ok(want.test(text) && !(want === NOW ? EITHER : NOW).test(text) && /Log out and in once/.test(text), "Dictate anywhere " + label + " in this profile: when the extension is installed", text);
+    }
+    r.ok(/so KDE asks for permission as soon as this switch applies/.test((await look(app({ desktop: "KDE", files: pref(true) }))).lines[1]), "... and KDE's question");
+    g = app({ files: { json: JSON.stringify({ growthbookOverrides: { [FLAG]: true } }) } }, served(true)); a = await look(g);
+    r.ok(JSON.stringify(brief(a)) === "[true,false,true,false]" && /too: switching it off here changes nothing and only removes this switch\.$/.test(a.rollout.line), "on here and at Anthropic: the switch says what Off does", a.rollout && a.rollout.line);
+    views.rolloutBoth = a;
+    a = plain(await g.api.quickWriteSetUpstream(false));
+    same([a.icon, brief(a), json(g), g.load(served(true))[FLAG].on], [false, null, {}, true], "... Off removes the entry and the switch, the flag stays on");
+    g = app({}, served(true)); a = await look(g);
+    same([a.state, a.icon, brief(a), g.flags[FLAG].on], ["upstream", false, null, true], "Anthropic has it on for the account: no mark, no switch, as before");
+    r.ok((await g.api.quickWriteSetUpstream(true)).ok === false && json(g) === null, "and nothing can be set");
+    same([brief(await look(app({}, null)))], [[false, false, null, false]], "before the flags are loaded: offered, no claim about the running app");
+    g = app({ desktop: "KDE" }); a = await look(g);
+    r.ok(a.desktop === "KDE Plasma" && brief(a) && /portals/.test(a.lines.join()) && !/GNOME|extension/.test(JSON.stringify(a)), "KDE where the adapter does not serve: its own text");
+    for (const [label, s] of [["X11", CASES.x11], ["sway", CASES.sway], ["KDE Plasma 6.6", CASES.kde], ["a desktop nobody serves", CASES.unavailable]]) {
+      g = app({ st: s }); a = await look(g);
+      const bare = plain(await rig({ qw: { status: () => s } }).api.quickWriteStatus());
+      r.ok(!("rollout" in a) && JSON.stringify(a) === JSON.stringify(bare) && (await g.api.quickWriteSetUpstream(true)).ok === false && json(g) === null, label + ": no switch, the view is unchanged, and the channel refuses");
+    }
+    g = app();
+    for (const bad of ["true", 1, null, undefined, {}]) r.ok((await g.api.quickWriteSetUpstream(bad)).ok === false && (await g.direct("cdb-quick-write:set-upstream", bad)).ok === false && json(g) === null, "set with " + JSON.stringify(bad) + ": refused at the bridge and at the handler");
+    r.ok((await app({ url: "https://evil.example/" }).api.quickWriteSetUpstream(true)).error === "rejected: unrecognized sender", "a foreign sender is rejected");
+    g = app({ files: { json: "{ broken" } });
+    a = await g.api.quickWriteSetUpstream(true);
+    r.ok(a.ok === false && !a.error.includes(g.dir) && readFileSync(join(g.dir, "claude-desktop-extra.json"), "utf8") === "{ broken", "a broken settings file is not overwritten; the error names no path", a.error);
+    r.ok(Object.values(views).every((x) => !/\u2014|\bI\b/.test(JSON.stringify([x.intro, x.lines, x.rollout, x.missing]))), "no em dash and no \"I\" in the texts");
+    drop.forEach((d) => rmSync(d, { recursive: true, force: true }));
+  }
+
   // ---------------------------------------------------------------- [main]
   r.section("[main] injection");
   r.ok(/^[\x00-\x7f]*$/.test(PAGE_JS), "the page module is ASCII");
   const real = rig().raw;
   const used = [...new Set([...PAGE_JS.matchAll(/\bapi\.(\w+)/g)].map((m) => m[1]))];
-  r.ok(used.length === 3 && used.every((k) => typeof real[k] === "function"), "every bridge method the page calls exists: " + used.join(", "));
+  r.ok(used.length === 5 && used.every((k) => typeof real[k] === "function"), "every bridge method the page calls exists: " + used.join(", "));
   let bundle;
   const staged = join(out, "index.js");
   writeFileSync(staged, '"use strict";var upstream=1;\n');
@@ -446,15 +553,18 @@ function pageMain() {
     w.console.warn = function (m) { t.warns.push(String(m)); };
     w.addEventListener("error", function (e) { t.warns.push("ERROR " + e.message); });
     Object.defineProperty(w.navigator, "clipboard", { value: { writeText: function (s) { t.copied.push(s); return o.noClip ? Promise.reject(new Error("x")) : Promise.resolve(); } } });
-    t.ran = [];
+    t.ran = []; t.set = []; t.restarts = 0;
     if (o.bridge !== false) w.cdbExtra = {
       quickWriteRunSetup: function () { t.ran.push(Array.prototype.slice.call(arguments)); return new Promise(function (res) { t.finish = function (v) { if (v && v.ok) t.view = v; res(v ? JSON.parse(JSON.stringify(v)) : { ok: false }); }; }); },
+      quickWriteSetUpstream: function (on) { t.set.push(on); return new Promise(function (res) { t.finish = function (v) { if (v.ok) t.view = v; res(JSON.parse(JSON.stringify(v))); }; }); },
+      appRelaunch: function () { t.restarts++; return Promise.resolve({ ok: true }); },
       quickWriteStatus: function () { t.reads++; return o.reject ? Promise.reject(new Error("x")) : Promise.resolve(JSON.parse(JSON.stringify(t.view))); },
       quickWriteRecheck: function () { t.checks++; if (t.next) t.view = t.next; return Promise.resolve(JSON.parse(JSON.stringify(t.next || { ok: false }))); }
     };
     t.open = function (oo) { oo = Object.assign({}, o, oo); d.body.insertAdjacentHTML("beforeend", settings(oo)); if (!oo.absent) fibers(d, oo); return sleep(200); };
     t.close = function () { d.getElementById("dlg").remove(); return sleep(200); };
     t.rerender = function (oo) { oo = Object.assign({}, o, oo); d.querySelector("section[data-settings-section-titled='']").outerHTML = section(oo); fibers(d, oo); };
+    t.rerenderIn = function () { d.getElementById("pane").insertAdjacentHTML("beforeend", section(o)); fibers(d, o); };
     t.q = function (s) { return Array.prototype.slice.call(d.querySelectorAll(s)); };
     t.marks = function () { return t.q(".cdb-qw-mark").map(function (m) { return m.getAttribute("data-cdb-qw"); }).sort().join(); };
     t.head = function () { return d.querySelector('[data-cdb-qw="head"]'); };
@@ -480,9 +590,60 @@ function pageMain() {
     ok(t.marks() === "head" && !t.panel(), "Wayland with nothing else to report: the mark is still there");
     t.head().click();
     ok(t.q(".cdb-qw-intro").length === 1 && t.panel().children.length === 2 && t.q(".cdb-qw-intro")[0].textContent === V.bare.intro, "its panel is the constant line");
+    // --- Anthropic's own version, before its rollout
+    t = await scene(V.rolloutOff, { absent: true });
+    var ob = t.d.querySelector(".cdb-qw-own");
+    ok(!!ob && ob.previousElementSibling.id === "general-desktop" && t.marks() === "head" && !t.panel() && /has not switched it on/.test(ob.textContent), "upstream has no section: a heading of ours after the first one, closed", ob && ob.textContent);
+    ok(!t.warns.length, "no warning", t.warns.join());
+    t.head().click();
+    var sw = function () { return t.d.querySelector('[role="switch"]'); };
+    ok(!!t.panel() && ob.contains(t.panel()) && t.q('[role="switch"]').length === 1 && sw().getAttribute("aria-checked") === "false" && !t.btn("Restart Claude") && !t.btn("Check again") && !t.btn("Show all"), "the panel: one switch, off, nothing to restart");
+    ok(t.q(".cdb-qw-list li").map(function (l) { return l.textContent; }).join("|") === V.rolloutOff.lines.join("|") && t.q(".cdb-qw-intro")[0].textContent === V.rolloutOff.intro, "all of main's lines are shown at once");
+    sw().focus(); sw().click(); await sleep(10);
+    ok(JSON.stringify(t.set) === "[true]" && sw().getAttribute("aria-disabled") === "true" && !t.btn("Check again"), "a click asks main for on");
+    sw().click(); t.finish(V.rolloutPending); await sleep(20);
+    ok(t.set.length === 1 && sw().getAttribute("aria-checked") === "true" && t.d.activeElement === sw() && /Not applied yet/.test(t.panel().textContent) && !!t.btn("Restart Claude"), "saved: on, not applied yet, with a restart button; the focus stays");
+    ok(t.restarts === 0, "it does not restart by itself");
+    t.btn("Restart Claude").click();
+    ok(t.restarts === 1, "the button restarts");
+    sw().click(); await sleep(10); t.finish({ ok: false, error: "disk full" }); await sleep(20);
+    ok(JSON.stringify(t.set) === "[true,false]" && sw().getAttribute("aria-checked") === "true" && /could not be saved: disk full/.test(t.panel().textContent), "a failed change is said and the switch stays as it is");
+    t.d.getElementById("general-desktop").insertAdjacentHTML("afterend", '<i data-late=""></i>'); await sleep(200);
+    ok(t.q(".cdb-qw-own").length === 1 && t.marks() === "head", "a change of the page keeps one heading");
+    t.rerenderIn(); await sleep(200);
+    ok(!t.q(".cdb-qw-own").length && t.head().parentNode.className === "adorn" && t.q(".cdb-qw-panel").length === 1 && t.panel().previousElementSibling.hasAttribute("data-settings-group-header"), "upstream's section appears: the mark and the open panel move there, ours goes");
+    await t.close();
+    ok(!t.q(".cdb-qw-own,.cdb-qw-mark,.cdb-qw-panel").length, "Settings closed: nothing is left");
+    t = await scene(V.rolloutOn, { absent: true });
+    ok(!t.q(".cdb-qw-own").length, "already on in the running app: upstream's section gets its time first");
+    await sleep(7000);
+    ok(t.q(".cdb-qw-own").length === 1 && /does not offer it here/.test(t.q(".cdb-qw-own")[0].textContent), "it does not come: said, and the switch is still reachable");
+    t = await scene(V.rolloutOn);
+    ok(t.marks() === "head" && !t.q(".cdb-qw-own").length, "with upstream's section: the mark sits there");
+    t = await scene(V.rolloutLocked, { absent: true }); t.head().click(); sw().click(); await sleep(10);
+    ok(!t.set.length && sw().getAttribute("aria-disabled") === "true" && /edit that file/.test(t.panel().textContent), "set in the .jsonc: the switch is locked and says why");
+    t = await scene(V.rolloutBoth); t.head().click(); sw().click(); await sleep(10); t.finish(V.upstream); await sleep(20);
+    ok(!t.q(".cdb-qw-mark,.cdb-qw-panel").length && t.q(".up").length > 0, "off where Anthropic has it on too: the mark and the panel go, upstream's section stays");
+    // The first section lost its id: said once, and only on that page.
+    async function noFirst(v, path) {
+      var s = await scene(v, { closed: true });
+      s.d.documentElement.setAttribute("data-cdb-test-path", path);
+      await s.open({ absent: true }); s.d.getElementById("general-desktop").id = "x";
+      s.d.getElementById("pane").appendChild(s.d.createElement("i")); await sleep(4600);
+      s.d.getElementById("pane").appendChild(s.d.createElement("i")); await sleep(4600);
+      return s;
+    }
+    t = await noFirst(V.rolloutOff, "/settings/desktop");
+    ok(!t.q(".cdb-qw-own").length && t.warns.join() === "[cdb-quick-write-ui] anchor: general-desktop", "no place for our heading: nothing drawn, one warning", t.warns.join());
+    t = await noFirst(V.rolloutOff, "/settings/profile");
+    ok(!t.warns.length, "another settings page: no warning", t.warns.join());
+    t = await noFirst(V.upstream, "/settings/desktop");
+    ok(!t.warns.length, "no switch offered: no warning", t.warns.join());
+    t = await scene(V.upstream, { absent: true });
+    ok(!t.q(".cdb-qw-own,.cdb-qw-mark").length && !t.w.__cdbQuickWriteUi.state().watching, "nothing to switch: nothing drawn, no observer");
     // --- never open without a click, dot in exactly three kinds of state
     for (var name of Object.keys(V)) {
-      if (!V[name].icon || /^(run|recheck)/.test(name)) continue;
+      if (!V[name].icon || /^(run|recheck|rollout)/.test(name)) continue;
       t = await scene(V[name]); await sleep(50);
       var hd = t.head(), dot = hd && t.w.getComputedStyle(hd.querySelector(".cdb-qw-dot")).display !== "none";
       var want = /^(blocked|dead|kdeStep|nokeys|notnow|oneStep|refused)$/.test(name);
