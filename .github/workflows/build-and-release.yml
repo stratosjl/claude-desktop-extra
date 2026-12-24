@@ -50,7 +50,8 @@ concurrency:
 #         │                  ├── package-rpm      (matrix: x86_64, aarch64)
 #         │                  ├── test-nix
 #         │                  └── generate-pkgbuild ──► test-pkgbuild (matrix: x86_64, aarch64;
-#         │                          │                                makepkg + namcap, uploads
+#         │                          │                                makepkg + namcap + depends
+#         │                          │                                owner check, uploads
 #         │                          │                                the real .pkg.tar.zst)
 #         │                  release (needs all above — workflow_dispatch, NOT auto_pr)
 #         │                          │
@@ -347,6 +348,12 @@ jobs:
 
       - name: Offline test of the auto-update publish script
         run: bash scripts/tests/ci/test-auto-update-publish.sh
+
+      - name: Offline test of the Arch depends check
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libarchive-tools  # bsdtar
+          bash scripts/tests/ci/test-check-arch-depends.sh
 
       - name: Validate .desktop files
         run: |
@@ -1968,7 +1975,8 @@ jobs:
   # Since we ship our own signed pacman repository on the release assets
   # instead of the AUR, the package this job builds IS the shipped
   # artifact - so it is uploaded, and every existing gate (namcap,
-  # pacman -U, xvfb launch) still has to pass before it can be released.
+  # scripts/check-arch-depends.sh, pacman -U, xvfb launch) still has to pass
+  # before it can be released.
   #
   # Why a matrix over the existing job rather than a separate second job:
   # the PKGBUILD compiles NOTHING (it only extracts the prebuilt tarball
@@ -2084,6 +2092,7 @@ jobs:
             --tmpfs /tmp/cross-device:exec,size=2g \
             -e TARGET_ARCH \
             -v /tmp/pkgbuild-test:/input:ro \
+            -v "$(pwd)/scripts:/s:ro" \
             -v "$(pwd)/dist:/output" \
             archlinux:base-devel \
             bash -c '
@@ -2173,6 +2182,18 @@ jobs:
               fi
               echo "namcap passed (no dependency errors)"
 
+              echo ""
+              echo "=== Every linked library has its owner in depends ==="
+              # namcap accepts a library that is only reachable through another
+              # package, so it stays silent when Arch splits or renames one
+              # (gcc-libs, #402). The packages from depends are installed here
+              # (makepkg -s), for aarch64 as their x86_64 builds with the same
+              # package names and sonames.
+              if ! bash /s/check-arch-depends.sh "$PKG"; then
+                echo "::error::check-arch-depends.sh failed for the $TARGET_ARCH package (reason above)"
+                exit 1
+              fi
+
               # ── Install + launch smoke test (x86_64 only) ────────────────
               # This is the real pre-release gate: does the package actually
               # install and start on a clean Arch system? pacman -U resolves the
@@ -2185,13 +2206,13 @@ jobs:
               # Neither step is possible for the aarch64 package inside this
               # amd64 container (pacman refuses a foreign-arch package and the
               # arm64 Electron binary cannot execute), so they are skipped for
-              # that leg only - makepkg + namcap + the architecture assertions
-              # above remain its gate.
+              # that leg only - makepkg + namcap + the depends check + the
+              # architecture assertions above remain its gate.
               if [ "$TARGET_ARCH" != "x86_64" ]; then
                 echo ""
                 echo "=== Skipping pacman -U + xvfb launch smoke test ($TARGET_ARCH) ==="
                 echo "Cannot install or execute an $TARGET_ARCH package in an amd64 container."
-                echo "makepkg + namcap + the .PKGINFO/ELF assertions above are the $TARGET_ARCH gate."
+                echo "makepkg + namcap + the depends check + the .PKGINFO/ELF assertions above are the $TARGET_ARCH gate."
               else
                 echo ""
                 echo "=== Installing built package (resolves depends() via pacman) ==="
@@ -3201,57 +3222,16 @@ jobs:
   # The package jobs install the files they just built; this job installs
   # from what was PUBLISHED (Pages apt/dnf repos, pacman repo on the release
   # assets, AUR, the flake on master), running the README's own install
-  # commands in fresh containers. scripts/verify-install-channel.sh reads
-  # the commands from README.md, so the docs and the check cannot drift.
-  # Package jobs cannot see channel breakage: a flake without flake.lock
-  # builds from a checkout while `nix run github:...` fails for users (#278).
-  # Retries cover Pages/CDN propagation after deploy-pages.
+  # commands in fresh containers. Defined once in verify-install-channels.yml;
+  # weekly-install-test.yml runs the same test between releases.
   # ================================================================
   verify-install-channels:
     needs: [check-version, release, deploy-pages]
     if: needs.check-version.outputs.should_build == 'true' && github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { channel: apt,    image: "ubuntu:22.04" }
-          - { channel: apt,    image: "ubuntu:24.04" }
-          - { channel: apt,    image: "debian:12" }
-          - { channel: dnf,    image: "fedora:latest" }
-          - { channel: dnf,    image: "rockylinux:9" }
-          - { channel: pacman, image: "archlinux:latest" }
-          - { channel: aur,    image: "archlinux:latest" }
-          - { channel: nix,    image: "nixos/nix:latest" }
-    name: verify-install-channels (${{ matrix.channel }}, ${{ matrix.image }})
-    steps:
-      - name: Checkout repository (latest master, README as published)
-        uses: actions/checkout@v7
-        with:
-          ref: master
-
-      - name: Use public DNS when the runner cannot resolve Ubuntu's mirrors
-        run: bash scripts/ci-dns-fallback.sh
-
-      - name: Install from the published ${{ matrix.channel }} channel
-        env:
-          CHANNEL: ${{ matrix.channel }}
-          IMAGE: ${{ matrix.image }}
-          VERSION: ${{ needs.check-version.outputs.version }}
-          PKGREL: ${{ needs.check-version.outputs.pkgrel }}
-        run: |
-          for i in 1 2 3 4 5; do
-            if docker run --rm \
-                -v "$PWD/scripts:/s:ro" -v "$PWD/README.md:/README.md:ro" \
-                "$IMAGE" bash /s/verify-install-channel.sh "$CHANNEL" "$VERSION" "$PKGREL" /README.md; then
-              exit 0
-            fi
-            [ "$i" = 5 ] && break
-            echo "Attempt $i/5 failed (Pages/CDN may still be propagating), retrying in 120s..."
-            sleep 120
-          done
-          echo "::error::$CHANNEL on $IMAGE did not install ${VERSION}-${PKGREL} with the README command"
-          exit 1
+    uses: ./.github/workflows/verify-install-channels.yml
+    with:
+      version: ${{ needs.check-version.outputs.version }}
+      pkgrel: ${{ needs.check-version.outputs.pkgrel }}
 
   # ================================================================
   # Job 8: Auto-PR — open a PR bumping .upstream-version + Nix hash

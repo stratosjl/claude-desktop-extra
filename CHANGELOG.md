@@ -26,6 +26,11 @@ All notable changes to the claude-desktop-extra packages will be documented in t
 - **Password fields:** if the cursor moved into a password field before the text is inserted, nothing is typed.
 - **Screen lock on sway:** locking while Claude cleans up a dictation discards it, as on the other desktops, and a screen locker that has ended no longer counts as a locked screen.
 
+### Arch package: `libgcc` and `libstdc++` replace `gcc-libs` (#402)
+
+- **Arch / AUR / pacman repo:** the package now depends on `libgcc` and `libstdc++` instead of `gcc-libs`. Arch removes `gcc-libs` with its next gcc release ([news](https://archlinux.org/news/gcc-libs-to-be-replaced-by-libgcc-libstdc-etc-by-next-gcc-release/)); a package that still names it can no longer be installed on a system without it. The two packages are the ones the shipped programs link, on x86_64 and aarch64. Nothing changes for the `.deb`, `.rpm`, AppImage and Nix packages.
+- **Two checks so a distro-side change like this shows up early:** the Arch package test now fails when a library the shipped programs link belongs to a package that `depends` does not name itself (`scripts/check-arch-depends.sh`), and a weekly run installs the latest published packages with the README commands on Ubuntu, Debian, Fedora, Rocky Linux, Arch (pacman and AUR) and Nix, and opens an issue when one fails.
+
 ## 2026-12-23
 
 ### AUR PKGBUILD
