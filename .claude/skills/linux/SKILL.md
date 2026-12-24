@@ -14,11 +14,12 @@ Repackages Anthropic's **official Claude Desktop Linux `.deb`** (bundles Electro
 |---|---|---|---|
 | X11 | any (GNOME, KDE, i3, …) | `x11-bridge` (bundled, static) | `x11-bridge` (bundled, static) |
 | Wayland wlroots | Sway, Hyprland, Niri, Umbriel | `wlroots-bridge` (bundled, static) | `wlroots-bridge` (bundled, static) |
+| Wayland with the wlroots protocols, switch `computerUseWlrootsProbe` on (default off) | labwc, Owlbox (measured) | `wlroots-bridge` | `wlroots-bridge` |
 | Wayland GNOME | GNOME Shell | `gnome-portal-bridge` (bundled; portal consent, persisted GNOME 46+) | `gnome-portal-bridge` (bundled) |
 | Wayland KDE 6.6+ | KDE Plasma | `kwin-portal-bridge` (bundled) | `kwin-portal-bridge` (bundled) |
 | Wayland KDE <6.6 | KDE Plasma | `ydotool`, else x11-bridge/XWayland | `spectacle`+`convert` |
 | XWayland | any Wayland | `x11-bridge` (bundled) | `x11-bridge` (bundled) |
-| Wayland exotic | COSMIC, Enlightenment, … | `ydotool` (+`ydotoold`), else x11-bridge/XWayland | `desktopCapturer` / `COWORK_SCREENSHOT_CMD` |
+| Wayland exotic | COSMIC, Enlightenment, …, and the row above with the switch off | `ydotool` (+`ydotoold`), else x11-bridge/XWayland | `desktopCapturer` / `COWORK_SCREENSHOT_CMD` |
 
 | Distro | Pkg | Min glibc | Arch |
 |---|---|---|---|
@@ -34,6 +35,8 @@ Repackages Anthropic's **official Claude Desktop Linux `.deb`** (bundles Electro
 
 **Immutable distros** (Bazzite, Kinoite, Silverblue): everything the launcher writes is under `$HOME` or `$XDG_RUNTIME_DIR` (desktop entry + `claude://` handler, Quick Entry socket, systemd scope, userData, KDE shortcut), and the host tools it reads (`/usr/bin/busctl`, `kwin_wayland`, `systemd-run`, FUSE 2) ship in the image; verified on the Bazzite 44 live ISO (Plasma 6.7.5) 2026-10-17 (#281).
 
+**Desktop version window: one year.** A feature that depends on the desktop environment or compositor (Quick write, Computer Use bridges, hotkeys) is built and tested for the versions released in the last twelve months, and always for the newest release. In December 2026 that is KDE Plasma 6.6 to 6.8 and GNOME 50 and 51. Older desktop versions are not refused where the code happens to work, but no support is added for them and no test environment is kept. This window is about desktops only; the distro and glibc floors in the table above are separate.
+
 **glibc floor is 2.34** (RHEL 9 / Ubuntu 22.04). Debian 11 (bullseye, glibc 2.31) is **no longer supported** - the official Linux `.deb` we repackage targets newer glibc.
 
 ## Session detection (`scripts/claude-desktop-launcher.sh`)
@@ -47,10 +50,11 @@ The dispatch logic lives in checked-in JS under `js/`, embedded into `patches/li
 - `js/cu_linux_executor.js` - inline executor: session detection, per-session bridge dispatch, residual fallbacks, `[claude-cu] diagnostics:` lines.
 - `js/executor_linux.js` - KWin/KDE hybrid executor (kwin mode).
 - `js/cu_handler_injection.js`, `js/cu_mode_preamble.js` - handler wiring + mode/bridge-binary resolution: env var override (`X11_BRIDGE_BIN`, `WLROOTS_BRIDGE_BIN`, `GNOME_PORTAL_BRIDGE_BIN`, `KWIN_PORTAL_BRIDGE_BIN`) → bundled `process.resourcesPath/<bridge>`. There is NO `$PATH` lookup. A resolved bridge must then pass a runnable check (`<bridge> --version`, async, 3 s, cached per path) before it is selected; a failure is logged with its real cause (PipeWire/glibc floor, missing ELF loader, wrong arch, noexec) and the next tier is used (KDE: spectacle). `CLAUDE_CU_MODE=kwin-wayland|regular` overrides the auto mode.
+- **wlroots probe (#400):** with `computerUseWlrootsProbe` on, a Wayland session with none of the four compositor variables (not GNOME, not KDE, no sway or Hyprland in `XDG_CURRENT_DESKTOP` without its variable, no background display, not forced kwin mode) runs `wlroots-bridge doctor` once (6 s) and takes the bridge when `contract` is 1, `backend_reachable` and `session_match` are true and `globals.foreign_toplevel_wlr` is a number. The preamble publishes the answer as `globalThis.__cdbCuWlroots`; the executor reads it, `--diagnose` mirrors it in shell (`_diag_wlroots_probe`): change both sides together. No window geometry and no Escape stop key there, as on niri and Umbriel.
 
 **Upstream's own Linux CU (since v2.19675.1):** the official build ships a native executor in `claude-native-binding.node` (XTest on X11, RemoteDesktop + ScreenCast portal over PipeWire on Wayland), gated by GrowthBook `3676943315` plus a Wayland portal probe (RemoteDesktop >= 2 and Clipboard; no wlroots). Our patch makes `hasComputerUseExecutor` true on Linux and puts the `__linuxExecutor` branch in front of upstream's linux arm, so the bridges below always win; upstream's executor is unreachable while the patch is applied.
 
-**Dispatch (bridge-only on covered sessions):** wlroots session (`SWAYSOCK`, `HYPRLAND_INSTANCE_SIGNATURE`, `NIRI_SOCKET` or `UMBRIEL_SOCKET` set) → `wlroots-bridge`; GNOME Wayland → `gnome-portal-bridge` (portal session daemon scoped to the CU lock via `__setLockHeld`); X11/XWayland → `x11-bridge`; KDE 6.6+ → kwin mode. All bridges share the x11-bridge CLI/JSON contract (subcommand + `--kebab` flags, one JSON value on stdout, exit 1 + stderr on error). On covered sessions there is NO third-party fallback - a missing bridge is a hard, diagnosable error. `COWORK_SCREENSHOT_CMD` overrides screenshots everywhere; Electron `desktopCapturer` is the last-resort screenshot tier. Clipboard + cursor-position are Electron-native in the regular executor. `_checkYdotool()` (ydotool + running ydotoold) gates only the exotic-Wayland residual path.
+**Dispatch (bridge-only on covered sessions):** wlroots session (`SWAYSOCK`, `HYPRLAND_INSTANCE_SIGNATURE`, `NIRI_SOCKET` or `UMBRIEL_SOCKET` set, or the wlroots probe passed) → `wlroots-bridge`; GNOME Wayland → `gnome-portal-bridge` (portal session daemon scoped to the CU lock via `__setLockHeld`); X11/XWayland → `x11-bridge`; KDE 6.6+ → kwin mode. All bridges share the x11-bridge CLI/JSON contract (subcommand + `--kebab` flags, one JSON value on stdout, exit 1 + stderr on error). On covered sessions there is NO third-party fallback - a missing bridge is a hard, diagnosable error. `COWORK_SCREENSHOT_CMD` overrides screenshots everywhere; Electron `desktopCapturer` is the last-resort screenshot tier. Clipboard + cursor-position are Electron-native in the regular executor. `_checkYdotool()` (ydotool + running ydotoold) gates only the exotic-Wayland residual path.
 
 **Executor methods run OUTSIDE the CU lock - treat them as ambient API (issue #184).** Upstream builds the CU tool schemas at Code/Cowork session open and calls `executor.listInstalledApps()`/`listRunningApps()` there (raced against a 1s timeout that CANNOT preempt a synchronous block - `execFileSync` freezes the whole main process, timer never fires). Therefore: enumeration subcommands (`windows`, `frontmost-app`, `app-under-point`, `screens`) must NEVER open a portal session, pop a consent dialog, or wait on user interaction; portal sessions belong to the lock lifecycle (`__setLockHeld`, async `execFile`) plus the per-portal-command sync backstop. In `cu_linux_executor.js` this is enforced by the `_gnomePortalCmds` allowlist - only input/capture subcommands (pointer-*, key-sequence, type, hold-key, zoom, screenshot, left-mouse-*) may ensure the portal session. Any new executor method or bridge subcommand must declare which side it is on. All four bridges audited 2026-07-08: kwin already enforces this structurally (enumeration = portal-free KWin scripting; portal only via explicit `session-start`, fail-closed otherwise; JS fully async); wlroots/x11 have zero portal/consent surface (`session-start` is a no-op there) and bounded enumeration - GNOME was the only offender.
 
@@ -101,6 +105,22 @@ The dispatch logic lives in checked-in JS under `js/`, embedded into `patches/li
 - KDE stale kglobalaccel entries after crash block re-registration → `gdbus` unregister before re-register.
 - KDE Plasma 6.7.4+ (xdg-desktop-portal-kde) no longer arms a stored portal shortcut at CreateSession, and Chromium 152 (Electron 44) skips BindShortcuts when its id is already listed → hotkey dead after the first restart (#281) → `fix_quick_entry_kde_portal_rebind.nim` / `js/kde_global_shortcuts_rebind.js`: a second portal session from the main process (pure-JS D-Bus client, same app id) re-binds the stored ids on every launch, silently. Gated to KDE Wayland, KWin >= 6.4, not XWayland, Chromium < 159 (fixed upstream on main 2026-10-15). Needs the app id to resolve: systemd scope AND an installed `com.anthropic.Claude.desktop` (xdp 1.22 answers "An app id is required" otherwise - no dialog, no hotkey, on any Plasma).
 - KDE Wayland + Custom Shortcuts: keys go straight to kglobalaccel, not through `globalShortcut`. Electron's portal id ends in `AcceleratorToString()`, which is empty for function keys, so all of them share one id; KDE also calls a key bound that another program owns. Details: `baseline/CUSTOM_SHORTCUTS_ANCHORS.md`.
+
+## Quick write on Wayland (`js/quick_write_wayland.js`, `docs/quick-write.md`)
+| Session | Upstream's version (flag `3834698282`) | Ours, helper `<bridge> quick-write` | Default |
+|---|---|---|---|
+| KDE Plasma 6.6+ | yes | `kwin-portal-bridge` (+ `x11-bridge hold-watch` for Ctrl/Shift/Alt) | ours, **choice** |
+| KDE Plasma <6.6, GNOME 46/47 | yes | no | upstream's |
+| GNOME 48 to 50 | yes | `gnome-portal-bridge` | upstream's, **choice** |
+| GNOME 51+ | no | `gnome-portal-bridge` | ours |
+| sway, Hyprland (0.56.2+, 0.57.2+), Umbriel 1.1.0+, Wayfire 0.10+ | no | `wlroots-bridge` | ours |
+| niri | no | built, switched off (`NIRI` in the adapter, `_diag_qw_niri` in the launcher: change both) | nobody |
+| X11 | yes | never started | upstream's |
+
+- The choice: `quickWriteRoute.<kde|gnome>` = `extra` / `anthropic` in `claude-desktop-extra.json(c)`, set in the Extra panel in Settings -> Desktop app, read once per run (restart). `CDB_QUICK_WRITE_WAYLAND=0` goes before it. Never two versions at a time. `--diagnose` decides the same way in shell (`_diag_quick_write`): change both sides together.
+- Compositor detection is `compositor()` in the adapter, `_diag_qw_compositor` in the launcher and the helper's own order: a socket that belongs to this `WAYLAND_DISPLAY` first (nested sessions). Computer Use does not use it: Wayfire is a wlroots-bridge session there only through the wlroots probe (switch on; not measured on Wayfire).
+- Hold keys: `customShortcuts.holdKeys` (Settings -> Extra -> Custom Shortcuts); what a desktop can take comes from the helper's `caps.holdKeys.classes`, never from a table in JS. `hold.rs` is one file in three bridge repositories.
+- GNOME: keys through the GlobalShortcuts portal under an app id of its own (`com.anthropic.Claude.ExtraQuickWrite`, because a bind replaces all shortcuts of an id and Quick Entry has the app's), a remote-control session only while a text is inserted, and the bar in a second process of the app under XWayland (`fix_quick_write_hud_host.nim`), because a new Wayland window always takes the keyboard there.
 
 ## Rules
 1. Every change must work across all session types and all distro/arch rows - think through each, especially Wayland fragmentation (GNOME ≠ KDE ≠ wlroots ≠ exotic).

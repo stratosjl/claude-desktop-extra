@@ -28,11 +28,12 @@
 // Exit codes follow the repo convention: 0 = PASS, 3 = SKIP, other = FAIL.
 
 import { readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync,
-         existsSync, readdirSync, lstatSync, readlinkSync } from "node:fs";
+         existsSync, readdirSync, lstatSync, readlinkSync, symlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..", "..");
@@ -642,6 +643,7 @@ case "$1" in
   --version) echo 'gnome-portal-bridge 0.1.0' ;;
   doctor) echo '{"restore_token_present":true,"daemon_running":true}' ;;
   screens) echo '[{"id":"eDP-1","geometry":{"x":0,"y":0,"width":1,"height":1},"is_primary":true,"is_shared":true},{"id":"HDMI-1","geometry":{"x":1,"y":0,"width":1,"height":1},"is_primary":false,"is_shared":false}]' ;;
+  quick-write) exit 0 ;; # the passive look of the Quick write section
   forget-session) [ "$2" = --help ] && exit 0; echo "unexpected $*" >> "${root}/forbidden"; exit 1 ;;
   *) echo "unexpected $1" >> "${root}/forbidden"; exit 1 ;;
 esac
@@ -825,7 +827,7 @@ esac
   let r = spawnSync(BASH, [checker, good], { encoding: "utf8", timeout: 120000 });
   check("compliant bridges: exit 0", r.status, 0);
   check("compliant bridges: 2 checked, no FAIL",
-    (r.stdout || "").includes("2 bridge(s): 24 passed, 0 failed") && !/^FAIL/m.test(r.stdout || ""), true);
+    (r.stdout || "").includes("2 bridge(s): 25 passed, 0 failed") && !/^FAIL/m.test(r.stdout || ""), true);
   // A bridge older than ax-features (exit 2) or one listing too little fails.
   const noax = join(scratch, "d10", "noax");
   writeExe(join(noax, "gnome-portal-bridge"), stub("gnome-portal-bridge", "true", undefined, X11_CAPS, null));
@@ -855,9 +857,9 @@ esac
   r = spawnSync(BASH, [checker, bad], { encoding: "utf8", timeout: 120000 });
   check("a bridge deleting the token's siblings: exit 1", r.status, 1);
   check("...named in a FAIL line", /^FAIL kwin-portal-bridge: forget-session with a stored grant - deleted a sibling file/m.test(r.stdout || ""), true);
-  // Quick write (issue #394): each of its three bridges, alone and in a directory.
+  // Quick write (issue #394): each of its bridges, alone and in a directory.
   const qw = (file) => spawnSync(BASH, [checker, "--quick-write", file], { encoding: "utf8", timeout: 60000 });
-  for (const name of ["wlroots-bridge", "kwin-portal-bridge", "x11-bridge"]) {
+  for (const name of ["wlroots-bridge", "kwin-portal-bridge", "gnome-portal-bridge", "x11-bridge"]) {
     const sub = name === "x11-bridge" ? "hold-watch" : "quick-write";
     const at = (kind, text) => { const f = join(scratch, "d10", kind, name); writeExe(f, text); return f; };
     r = qw(at("qwnew", stub(name, "false")));
@@ -877,9 +879,9 @@ esac
   r = says(`echo x >"$HOME/x"; echo '{"ev":"ready","proto":1}'`);
   check("--quick-write: a start that leaves something behind fails", [r.status, /created home\/x/.test(r.stdout)].join(), "1,true");
   r = spawnSync(BASH, [checker, join(scratch, "d10", "qwold")], { encoding: "utf8", timeout: 120000 });
-  check("the directory check runs it for all three", ["wlroots-bridge: quick-write", "kwin-portal-bridge: quick-write", "x11-bridge: hold-watch"].every((x) => (r.stdout || "").includes(`FAIL ${x} - exit 2`)), true);
+  check("the directory check runs it for all four", ["wlroots-bridge: quick-write", "kwin-portal-bridge: quick-write", "gnome-portal-bridge: quick-write", "x11-bridge: hold-watch"].every((x) => (r.stdout || "").includes(`FAIL ${x} - exit 2`)), true);
   const build = readFileSync(join(repo, "scripts", "build-patched-tarball.sh"), "utf8");
-  check("the build runs it on the three bundled bridges", /for qw_bridge in wlroots-bridge kwin-portal-bridge x11-bridge; do\n[^\n]*\n {4}if ! bash "\$SCRIPT_DIR\/check-bridge-contract\.sh" --quick-write "\$TREE_DIR\/resources\/\$qw_bridge"; then\n[^\n]*\n {8}exit 1/.test(build), true);
+  check("the build runs it on the bundled bridges, once all are there", /Bundling gnome-portal-bridge[\s\S]*\nfor qw_bridge in wlroots-bridge kwin-portal-bridge gnome-portal-bridge x11-bridge; do\n[^\n]*\n {4}if ! bash "\$SCRIPT_DIR\/check-bridge-contract\.sh" --quick-write "\$TREE_DIR\/resources\/\$qw_bridge"; then\n[^\n]*\n {8}exit 1/.test(build), true);
   r = spawnSync(BASH, [checker, join(scratch, "d10")], { encoding: "utf8", timeout: 60000 });
   check("a dir without bridges fails", r.status === 1 && (r.stdout || "").includes("FAIL no executable *-bridge"), true);
 });
@@ -1347,7 +1349,7 @@ safe("D16", () => {
     return d;
   };
   const FNS = ["_bridge_json_field", "_cu_bridge_env", "_cu_bridge_path", "_diag_elf_foreign", "_diag_bridge_runs", "_cu_bridge_doctor",
-    "_diag_escape_switch", "_diag_escape_doctor", "_diag_escape"];
+    "_diag_setting", "_diag_escape_doctor", "_diag_escape"];
   const diag = (dir, env) => runFns(FNS, `_diag_problems=(); _diag_escape '${dir}'; printf 'P=%s\\n' "\${_diag_problems[@]:-}"`,
     { PATH: `${py ? pyBin + ":" : ""}${coreBin}`, ...env }).out;
   const ON = ud({ json: '{ "computerUseEscapeAbort": true }' });
@@ -1426,7 +1428,7 @@ console.log("QW: Quick write section (issue #394)");
 safe("QW", () => {
   const root = join(scratch, "qw");
   const FNS = ["_bridge_json_field", "_cu_bridge_env", "_cu_bridge_path", "_diag_elf_foreign", "_diag_bridge_runs",
-    "_diag_app_is_wayland", "_diag_qw_strings", "_diag_quick_write"];
+    "_diag_app_is_wayland", "_diag_qw_strings", "_diag_setting", "_diag_gnome_version", "_diag_qw_compositor", "_diag_qw_hold_keys", "_diag_qw_own_keys", "_diag_quick_write"];
   const hello = launcherSrc.match(/^_diag_qw_hello\(\) \(\n[\s\S]*?\n\)\n/m)[0];
   const home = join(root, "home");
   // A fake bridge: --version answers, `quick-write` runs `body`.
@@ -1442,10 +1444,10 @@ safe("QW", () => {
   const caps = (extra = {}) => JSON.stringify({ ev: "ready", proto: 1, desktop: "sway", caps: {
     clipboard: true, hud: "managed", keys: "modifier", window: true, notes: [], setup: [], ...extra } });
   const say = (line) => `printf '%s\\n' '${line}'\nexec cat >/dev/null`;
-  const run = (electron, env, sway = launcherSrc.match(/^_diag_qw_sway=.*$/m)[0]) => {
-    const prelude = ["set -euo pipefail", sway, ...FNS.map(fn), hello].join("\n");
-    const r = spawnSync(BASH, ["-c", `${prelude}\nELECTRON_BIN='${electron}'; DESKTOP_ID=com.anthropic.Claude; _diag_problems=()\n_diag_quick_write; printf 'P=%s\\n' "\${_diag_problems[@]:-}"`],
-      { env: { PATH: `${coreBin}:/usr/bin:/bin`, HOME: home, ...env }, encoding: "utf8", timeout: 30000 });
+  const run = (electron, env, sway = launcherSrc.match(/^_diag_qw_sway=.*$/m)[0], niri = launcherSrc.match(/^_diag_qw_niri=.*$/m)[0]) => {
+    const prelude = ["set -euo pipefail", sway, niri, ...FNS.map(fn), hello].join("\n");
+    const r = spawnSync(BASH, ["-c", `${prelude}\nELECTRON_BIN='${electron}'; DESKTOP_ID=com.anthropic.Claude; _diag_problems=()\n_diag_quick_write "$UD"; printf 'P=%s\\n' "\${_diag_problems[@]:-}"`],
+      { env: { PATH: `${coreBin}:/usr/bin:/bin`, HOME: home, UD: join(root, "no-settings"), ...env }, encoding: "utf8", timeout: 30000 });
     if (process.env.QW_SHOW) console.log((r.stdout || "") + (r.stderr || ""));
     return { out: r.stdout || "", status: r.status };
   };
@@ -1467,8 +1469,8 @@ safe("QW", () => {
   r = run(wl(say(caps({ keys: "none" }))), SWAY);
   check("qw ready without hold keys: not available", /not available: this desktop cannot report a held key\n/.test(r.out), true);
   const argsFile = join(root, "args");
-  r = run(wl(`echo "$*" >'${argsFile}'\nprintf '%s\\n' '{"ev":"unavailable","reason":"niri cannot report a key release (${home}/x)"}'`), { XDG_SESSION_TYPE: "wayland", NIRI_SOCKET: "/x" });
-  check("qw unavailable: the bridge's reason, home shortened", r.out.includes("not available: niri cannot report a key release (~/x)\n"), true);
+  r = run(wl(`echo "$*" >'${argsFile}'\nprintf '%s\\n' '{"ev":"unavailable","reason":"no key release here (${home}/x)"}'`), SWAY);
+  check("qw unavailable: the bridge's reason, home shortened", r.out.includes("not available: no key release here (~/x)\n"), true);
   check("qw: passive start arguments", /^quick-write --own-pid \d+ --hud-title Claude Quick write --app-id com\.anthropic\.Claude\n$/.test(readFileSync(argsFile, "utf8")), true);
   r = run(wl(say("garbage {")), SWAY);
   check("qw garbage: reported, exit 0", r.status === 0 && r.out.includes("wlroots-bridge gave an unreadable answer: garbage {"), true);
@@ -1487,22 +1489,392 @@ safe("QW", () => {
   check("qw KDE 6.7: kwin bridge, available", /desktop = KDE Plasma 6\.7, served by kwin-portal-bridge[\s\S]*\navailable\n/.test(r.out), true);
   check("qw KDE: the key watcher is passed", readFileSync(argsFile, "utf8").includes("--x11-bridge "), true);
   r = run(kt, { ...KDE, KV: "6.5.0" });
-  check("qw KDE 6.5: needs 6.6", /KDE Plasma 6\.5: this package's Quick write needs KDE Plasma 6\.6 or newer\. Anthropic's own version is used here when Anthropic has switched it on/.test(r.out), true);
+  check("qw KDE 6.5: Anthropic's, ours needs 6.6", /desktop = KDE Plasma 6\.5\nprovider = Anthropic\nchoice = none[^\n]*\n[^\n]*\nthis package's version is not available: it needs KDE Plasma 6\.6 or newer\nAnthropic's own version is used here when Anthropic has switched it on/.test(r.out), true);
   // The bundled KDE bridge is there and cannot load, or it is not there.
   const dead = tree({}); writeExe(join(dirname(dead), "resources", "kwin-portal-bridge"), "#!/nonexistent/ld-linux.so.2\n");
   for (const [label, el, want] of [
-    ["cannot load", dead, /\nnot available: kwin-portal-bridge cannot run \(exec failed with ENOENT[^\n]*\nP=Quick write: kwin-portal-bridge cannot run\n$/],
-    ["missing", tree({}), /\nnot available: kwin-portal-bridge not found\nP=Quick write: kwin-portal-bridge not found - reinstall the package\n$/],
+    ["cannot load", dead, /\nprovider = Anthropic\nchoice = none[\s\S]*\nthis package's version is not available: kwin-portal-bridge cannot run \(exec failed with ENOENT[^\n]*\nAnthropic's own version[^\n]*\nP=Quick write: kwin-portal-bridge cannot run\n$/],
+    ["missing", tree({}), /\nprovider = Anthropic\nchoice = none[\s\S]*\nthis package's version is not available: kwin-portal-bridge not found\nAnthropic's own version[^\n]*\nP=Quick write: kwin-portal-bridge not found - reinstall the package\n$/],
   ]) {
     r = run(el, { ...KDE, KV: "6.7.2" });
     check(`qw KDE, bridge ${label}: the cause and a Problems entry`, r.status === 0 && want.test(r.out), true);
   }
-  r = run(tree({}), { XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "GNOME" });
-  check("qw GNOME: Anthropic's own version, not claimed as ours", /GNOME: this package adds nothing to Quick write here\. Anthropic's own version is used on GNOME 46 to 50/.test(r.out) && !/not available|served by/.test(r.out), true);
   r = run(tree({}), { ...KDE, KV: "6.7.2", CDB_QUICK_WRITE_WAYLAND: "0" });
-  check("qw switched off: what is left is Anthropic's", /switched off by CDB_QUICK_WRITE_WAYLAND=0: this package adds no Quick write here/.test(r.out), true);
+  check("qw switched off: what is left is Anthropic's, a missing bridge is no problem then", /provider = Anthropic\n[\s\S]*switched off by CDB_QUICK_WRITE_WAYLAND=0: this package adds no Quick write here[\s\S]*\nP=\n$/.test(r.out), true);
+  // niri: the adapter refuses it by name, before any bridge is started.
+  rmSync(argsFile, { force: true });
+  r = run(wl(`echo "$*" >'${argsFile}'\n${say(caps())}`), { XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "niri", NIRI_SOCKET: "/x" });
+  const niri = readFileSync(join(repo, "js", "quick_write_wayland.js"), "utf8").match(/NO_NIRI = "([^"]*)"/)[1];
+  check("qw niri: refused with the app's reason, no helper started", [r.out.includes(`desktop = niri\nprovider = nobody\n`), r.out.includes(`not available: ${niri}\nP=\n`), existsSync(argsFile)].join(), "true,true,false");
+  check("qw niri switch: off by default, as in the app", [launcherSrc.match(/^_diag_qw_niri=.*$/gm).join(), /^ {2}var NIRI = false;$/m.test(readFileSync(join(repo, "js", "quick_write_wayland.js"), "utf8"))].join(), "_diag_qw_niri=,true");
+  r = run(wl(say(caps({ keys: "none" }))), { XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "niri", NIRI_SOCKET: "/x" }, undefined, "_diag_qw_niri=1");
+  check("qw niri switched on: the helper is asked", r.out.includes("desktop = niri, served by wlroots-bridge\n"), true);
+  // Umbriel, Wayfire: the sockets decide in the adapter's order (its test, [1a]).
+  {
+    const dir = join(root, "run"); mkdirSync(dir, { recursive: true });
+    const s = (f) => { const p = join(dir, f); writeFileSync(p, ""); return p; }, none = { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-1" };
+    const um = s("umbriel-wayland-1.sock"), wf = s("wayfire-wayland-1-.socket"), ni = s("niri.wayland-1.4711.sock"), el = wl(say(caps()));
+    for (const [label, env, want] of [
+      ["Umbriel", { UMBRIEL_SOCKET: um, XDG_CURRENT_DESKTOP: "umbriel" }, "Umbriel, served by wlroots-bridge"],
+      ["Umbriel from a sway terminal", { UMBRIEL_SOCKET: um, SWAYSOCK: "/x" }, "Umbriel, served by wlroots-bridge"],
+      ["sway from an Umbriel terminal", { UMBRIEL_SOCKET: um, SWAYSOCK: "/x", WAYLAND_DISPLAY: "wayland-2" }, "sway, served by wlroots-bridge"],
+      ["Wayfire", { WAYFIRE_SOCKET: wf }, "Wayfire, served by wlroots-bridge"],
+      ["Wayfire without its plugins", { WAYFIRE_CONFIG_FILE: "/x" }, "Wayfire, served by wlroots-bridge"],
+      ["Wayfire by name", { XDG_CURRENT_DESKTOP: "Wayfire:wlroots" }, "Wayfire, served by wlroots-bridge"],
+      ["Hyprland from a Wayfire terminal", { WAYFIRE_CONFIG_FILE: "/x", HYPRLAND_INSTANCE_SIGNATURE: "x" }, "Hyprland, served by wlroots-bridge"],
+      ["niri from a sway terminal", { NIRI_SOCKET: ni, SWAYSOCK: "/x" }, "niri"],
+    ]) {
+      r = run(el, { ...none, ...env });
+      check(`qw ${label}`, [r.status, r.out.match(/^desktop = (.*)$/m)?.[1], r.out.includes("choice = none")].join("|"), `0|${want}|true`);
+    }
+    const step = JSON.stringify({ ev: "unavailable", reason: "Wayfire has its plugins off (ipc)", setup: [{ id: "wayfire-plugins", for: ["keys"], run: false, text: "Turn them on.", command: 'sed -i "s/x/& y/" ~/.config/wayfire.ini' }] });
+    const sorted = step.replace(/"id":(.*),"command":("(?:[^"\\]|\\.)*")/, '"command":$2,"id":$1'); // wlroots-bridge sorts the names
+    for (const [order, line] of [["text first", step], ["command first", sorted]]) {
+      r = run(wl(`cat <<'X'\n${line}\nX`), { ...none, WAYFIRE_CONFIG_FILE: "/x" });
+      check("qw Wayfire without its plugins: the reason, the step and its command, " + order, /not available: Wayfire has its plugins off \(ipc\)\n[\s\S]*\n {2}- Turn them on\.\n {4}sed -i "s\/x\/& y\/" ~\/\.config\/wayfire\.ini\nP=/.test(r.out), true);
+    }
+  }
+  // The user's own hold keys.
+  if (spawnSync("python3", ["--version"]).status === 0) {
+    const ud = (json, jsonc, log, menus) => { const d = join(root, `ud${n++}`); mkdirSync(join(d, "logs"), { recursive: true }); if (menus) writeFileSync(join(d, "claude_desktop_config.json"), JSON.stringify({ preferences: menus })); if (json) writeFileSync(join(d, "claude-desktop-extra.json"), JSON.stringify(json)); if (jsonc) writeFileSync(join(d, "claude-desktop-extra.jsonc"), jsonc); if (log) writeFileSync(join(d, "logs", "claude-patches.log"), log); return d; };
+    const el = wl(say(caps({ holdKeys: { classes: { "right-modifier": "shared", "modifier-pair": "shared", function: "taken" }, defaults: null, confirm: false } }))), own = () => r.out.match(/^own hold keys [^=]*= (.*)$/m)?.[1];
+    for (const [label, args, want] of [
+      ["none", [], "none"],
+      ["two, one not possible here", [{ customShortcuts: { holdKeys: { dictate: "F8", card: "LeftAlt" } } }], "Dictate F8, Type LeftAlt (not possible here, the default counts)"],
+      ["the .jsonc wins", [{ customShortcuts: { holdKeys: { dictate: "F8", talk: "F9" } } }, '{ "customShortcuts": { "holdKeys": { "dictate": "RightCtrl+RightShift", } } }'], "Dictate RightCtrl+RightShift (set in claude-desktop-extra.jsonc), Speak F9"],
+      ["customShortcuts: false", [{ customShortcuts: { holdKeys: { dictate: "F8" } } }, '{ "customShortcuts": false }'], "none"],
+      ["no key", [{ customShortcuts: { holdKeys: { dictate: "hello", talk: "Ctrl+Alt+D" } } }], "Dictate hello (not a key that can be held, the default counts), Speak Ctrl+Alt+D (not possible here, the default counts)"],
+    ]) { r = run(el, { ...SWAY, UD: ud(...args) }); check(`qw own hold keys: ${label}`, own(), want); }
+    // Which text is a key, and of which class: the app's own parser and this one agree.
+    const g = {}; new Function("require", "globalThis", readFileSync(join(repo, "js", "custom_shortcuts_main.js"), "utf8"))((m) => (m === "electron" ? { app: { getPath: () => root, on() {} } } : createRequire(import.meta.url)(m)), g);
+    const any = wl(say(caps({ holdKeys: { classes: { none: "x" }, defaults: null, confirm: false } }))), keysOf = ["RightCtrl", "right-option", "Left Shift", "RightShift+RightCtrl", "LeftCtrl+RightCtrl", "RightCtrl+RightShift+RightAlt", "Ctrl", "f8", "F13", "F25", "scroll-lock", "Menu", "constructor", "D", "Super", "Ctrl+Alt+D", "LeftCtrl+RightAlt+D", "Super+W", "Shift+A", "Shift+F9", "Ctrl+A+B", "Ctrl+Alt", "Ctrl+Escape", "AltGr+D", "Ctrl++", "ctrl+-", "Ctrl+PageUp", "Ctrl+Pause", "LeftCtrl+Super", "x".repeat(90)];
+    const wrong = [];
+    for (let i = 0; i < keysOf.length; i += 3) {
+      const [dictate, talk, card] = keysOf.slice(i, i + 3), d = ud({ customShortcuts: { holdKeys: { dictate, talk, card } } });
+      const got = spawnSync(BASH, ["-c", `set -euo pipefail\n${fn("_diag_setting")}\n_diag_setting holdkeys "$UD"`], { env: { PATH: "/usr/bin:/bin", UD: d }, encoding: "utf8" }).stdout.split("\n").filter(Boolean).map((l) => l.split("|")[2]);
+      [dictate, talk, card].forEach((k, j) => { const p = g.__cdbCustomShortcuts._parseHoldKey(k), want = p.ok ? p.cls : ""; if (got[j] !== want) wrong.push(`${k.slice(0, 40)}: ${got[j]}, the app says ${want || "no key"}`); });
+    }
+    check("qw own hold keys: the classes are those of the app's parser", wrong.join("; "), "");
+    // KDE that passes no keys on: only a function key of the user's own can be held, and
+    // the helper says keys:none until the app has set it (tryOwn() in the adapter).
+    const knone = (classes) => tree({ "kwin-portal-bridge": say(caps({ keys: "none", holdKeys: { classes, defaults: null, confirm: false }, setup: [{ id: "kde-forward-modifiers", text: "Allow it.", for: ["keys"], run: true }] })), "x11-bridge": "exit 0" }), kf = knone({ function: "taken" });
+    for (const [label, el, args, want] of [
+      ["F8 for Dictate: available, as in the app", kf, [{ customShortcuts: { holdKeys: { dictate: "F8" } } }], "available with your own key: Dictate F8. The other keys cannot be held on this desktop the way it is set up"],
+      ["no own key: not available, and what would help", kf, [], "not available: this desktop cannot report a held key the way it is set up. A function key set in Settings -> Extra -> Custom Shortcuts works"],
+      ["an own key it cannot hold either", kf, [{ customShortcuts: { holdKeys: { dictate: "LeftAlt" } } }], "not available: this desktop cannot report a held key the way it is set up. A function key set in Settings -> Extra -> Custom Shortcuts works"],
+      ["F8 for a mode that is Off", kf, [{ customShortcuts: { holdKeys: { dictate: "F8" } } }, null, null, { sableOtterDictateHold: "off" }], "not available: this desktop cannot report a held key the way it is set up. A function key set in Settings -> Extra -> Custom Shortcuts works"],
+      ["no function keys either", knone({}), [{ customShortcuts: { holdKeys: { dictate: "F8" } } }], "not available: this desktop cannot report a held key"],
+    ]) { r = run(el, { ...KDE, KV: "6.7.2", UD: ud(...args) }); check(`qw KDE without key forwarding, ${label}`, r.out.match(/^(not )?available.*$/m)?.[0], want); }
+    // Without python3 nobody knows whether one is set.
+    const noPy = join(root, "nopy"); mkdirSync(noPy);
+    for (const f of readdirSync("/usr/bin")) if (!/^python/.test(f)) symlinkSync(join("/usr/bin", f), join(noPy, f));
+    r = run(kf, { ...KDE, KV: "6.7.2", PATH: `${bin}:${noPy}`, UD: ud({ customShortcuts: { holdKeys: { dictate: "F8" } } }) });
+    check("qw KDE without key forwarding, no python3: it does not claim that no key is set", r.out.match(/^(not )?available.*$/m)?.[0], "not available: this desktop cannot report a held key the way it is set up. A function key set in Settings -> Extra -> Custom Shortcuts works (one may be set: python3 is needed to read it)");
+    r = run(el, { ...SWAY, UD: ud({ customShortcuts: { holdKeys: { dictate: "F8" } } }, null, null, { sableOtterDictateHold: "off" }) });
+    check("qw own hold keys: a mode that is Off", own(), "Dictate F8 (this mode is off in Settings -> Desktop app -> Quick write)");
+    r = run(el, { ...SWAY, UD: ud(null, null, "x [quick-write] keys talk=a card=f9 dictate=c -> bound [\"talk\"], refused card: F9 is taken\nx [quick-write] hold talk down\n") });
+    check("qw own hold keys: what the app was refused", r.out.includes("\nrefused the last time the app set the keys: card: F9 is taken\n"), true);
+    r = run(el, { ...SWAY, UD: ud(null, null, "x [quick-write] keys talk=a card=b dictate=c -> bound [\"talk\"], could not check talk\n") });
+    check("qw own hold keys: a key that could not be checked is neither fine nor refused", [r.out.includes("own shortcuts could not be checked: one of them may have a Quick write key\n"), r.out.includes("refused the last time")].join(), "true,false");
+    r = run(el, { ...SWAY, UD: ud(null, null, "x [quick-write] keys talk=a -> bound [], refused card: old\nx [quick-write] keys talk=a card=b dictate=c -> bound [\"talk\"]\n") });
+    check("... only the last answer counts", r.out.includes("refused the last time"), false);
+  }
+  // GNOME: the version Anthropic's code asks for decides, else the installed program's.
+  writeExe(join(bin, "gdbus"), "#!/bin/sh\n[ -n \"$GV\" ] || exit 1\necho \"(<'$GV'>,)\"\n");
+  writeExe(join(bin, "gnome-shell"), "#!/bin/sh\n[ -n \"$GSV\" ] || exit 1\necho \"GNOME Shell $GSV\"\n");
+  const GNOME = { XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "ubuntu:GNOME", PATH: KDE.PATH, DISPLAY: ":0" };
+  // Without a helper of ours that runs.
+  for (const [gv, provider] of [["46.0", "Anthropic"], ["48.4", "Anthropic"], ["50.1", "Anthropic"], ["45.9", "nobody"], ["51.0", "nobody"], ["", "Anthropic"]]) {
+    r = run(tree({}), { ...GNOME, GV: gv });
+    check(`qw GNOME ${gv || "that does not answer"}, no helper: ${provider}`, [r.status, r.out.includes(`provider = ${provider}\n`), r.out.includes("choice = none"), /dictation\+local@claude\.com/.test(r.out), /needs GNOME Shell 46 to 50/.test(r.out), /version unknown: it needs 46 to 50/.test(r.out), /served by/.test(r.out)].join(),
+      `0,true,true,${provider === "Anthropic"},${provider === "nobody"},${gv === ""},false`);
+  }
+  // With it, as the adapter decides (the table of test-quick-write-adapter.mjs [1b]).
+  const gcaps = (extra = {}) => caps({ keys: "chord", hud: "host", notes: ["Hold F8 to dictate.", "Click the buttons on a card, the Enter, Tab and Escape keys still go to your app."], ...extra });
+  const gt = tree({ "gnome-portal-bridge": `[ "$1" = doctor ] && exit 1\necho "$*" >'${argsFile}'\n${say(gcaps())}` }), gud = (v) => { const d = join(root, `ud${n++}`); mkdirSync(d, { recursive: true }); if (v) writeFileSync(join(d, "claude-desktop-extra.json"), JSON.stringify({ quickWriteRoute: { gnome: v } })); return d; };
+  const python = spawnSync("python3", ["--version"]).status === 0;
+  // GNOME's window for the keys was closed, or did not come: the app's own words
+  // (notAdded() in the adapter), also with a function key of the user's own stored.
+  for (const [text, want] of [["Add the Quick write keys in the window that GNOME opens.", "the keys were not added in GNOME's window"], ["Let Quick write ask GNOME for its keys again, the last try did not work.", "GNOME gave Quick write no keys"]]) {
+    const d = gud("extra"); writeFileSync(join(d, "claude-desktop-extra.json"), JSON.stringify({ quickWriteRoute: { gnome: "extra" }, customShortcuts: { holdKeys: { talk: "F10" } } }));
+    r = run(tree({ "gnome-portal-bridge": `[ "$1" = doctor ] && exit 1\n${say(gcaps({ keys: "none", holdKeys: { classes: { function: "taken", chord: "toggle" }, defaults: null, confirm: true }, setup: [{ id: "gnome-bind-keys", text, for: ["keys"], run: true }] }))}` }), { ...GNOME, GV: "51.2", UD: d });
+    check("qw GNOME without its keys: " + want, r.out.match(/^(not )?available.*$/m)?.[0], "not available: " + want + ". Run in the Extra panel of Settings -> Desktop app -> Quick write asks GNOME again");
+  }
+  for (const [gv, gsv, stored, provider, choice] of [
+    ["46.1", "", "", "Anthropic", false], ["47.0", "", "extra", "Anthropic", false],
+    ["48.4", "", "", "Anthropic", true], ["50.0", "", "", "Anthropic", true], ["48.4", "", "extra", "Claude Desktop Extra", true],
+    ["51.0", "", "", "Claude Desktop Extra", false], ["51.2", "", "anthropic", "Claude Desktop Extra", false], ["45.9", "", "", "nobody", false],
+    ["", "48.2", "", "Anthropic", true], ["", "51.1", "", "Claude Desktop Extra", false],
+    ["", "", "", "Claude Desktop Extra", true], ["", "", "anthropic", "Anthropic", true],
+  ]) {
+    if (stored && !python) continue;
+    rmSync(argsFile, { force: true });
+    r = run(gt, { ...GNOME, GV: gv, GSV: gsv, UD: gud(stored) });
+    check(`qw GNOME ${gv || "(no answer)"}${gsv && ", program " + gsv}, ${stored || "nothing"} stored: ${provider}${choice ? ", a choice" : ""}`, [r.status, r.out.includes(`provider = ${provider}\nchoice = ${choice ? "Claude Desktop Extra or Anthropic" : "none"}`), existsSync(argsFile)].join(), `0,true,${provider === "Claude Desktop Extra"}`);
+  }
+  for (const [v, provider] of [["48.7", "Anthropic"], ["51.2", "Claude Desktop Extra"]]) {
+    r = run(tree({ "gnome-portal-bridge": `[ "$1" = doctor ] && { echo '{"contract":1,"gnome_shell_version":"${v}"}'; exit 0; }\n${say(gcaps())}` }), { ...GNOME, GV: "", GSV: "" });
+    check(`qw GNOME, only our helper knows ${v}: ${provider}`, r.out.includes(`provider = ${provider}\n`), true);
+  }
+  r = run(tree({ "gnome-portal-bridge": say(JSON.stringify({ ev: "unavailable", reason: "Quick write needs GNOME 48 or newer.", setup: [] })) }), { ...GNOME, GV: "", GSV: "" });
+  check("qw GNOME, no version at all and our helper refuses: Anthropic's, as in the app", /provider = Anthropic\nchoice = none[\s\S]*this package's version is not available: Quick write needs GNOME 48 or newer\./.test(r.out), true);
+  r = run(gt, { ...GNOME, GV: "47.2" });
+  check("qw GNOME 47: why ours is not there", r.out.includes("this package's version is not available: it needs GNOME 48 or newer"), true);
+  const G51 = { ...GNOME, GV: "51.0" };
+  r = run(gt, G51);
+  check("qw GNOME: available, where the keys are set, how the bar is shown, the helper's notes without the one that is not true", /desktop = GNOME 51\.0, served by gnome-portal-bridge\n[\s\S]*\navailable\nhold keys \(caps\.keys\) = chord \(set in the desktop's own shortcut dialog, not in Claude's menus\)\nlistening bar \(caps\.hud\) = host \(an X11 window of its own process, DISPLAY = :0\)\nlimits on this desktop:\n  - Hold F8 to dictate\.\nP=\n/.test(r.out), true);
+  check("qw GNOME: passive start arguments", /^quick-write --own-pid \d+ --hud-title Claude Quick write --app-id com\.anthropic\.Claude\n$/.test(readFileSync(argsFile, "utf8")), true);
+  r = run(tree({ "gnome-portal-bridge": say(JSON.stringify({ ev: "unavailable", reason: "Quick write needs xdg-desktop-portal 1.20 or newer.", setup: [] })) }), G51);
+  check("qw GNOME, the helper refuses: its sentence", r.out.includes("\nnot available: Quick write needs xdg-desktop-portal 1.20 or newer.\nP=\n"), true);
+  r = run(gt, { ...G51, DISPLAY: "" });
+  const nox = readFileSync(join(repo, "js", "quick_write_wayland.js"), "utf8").match(/XWAYLAND = "([^"]*)"/)[1], xstep = readFileSync(join(repo, "js", "quick_write_wayland.js"), "utf8").match(/text: "(Install XWayland [^"]*)"/)[1];
+  check("qw GNOME without XWayland: the app's reason, the app's step as a Problems entry", [r.out.includes(`not available: ${nox}\n`), r.out.includes(`\nP=Quick write: XWayland is not there (DISPLAY is not set). ${xstep}\n`)].join(), "true,true");
+  r = run(tree({}), G51);
+  check("qw GNOME 51, bridge missing: reported", r.out.includes("not available: gnome-portal-bridge not found"), true);
+  r = run(gt, { ...GNOME, GV: "", SWAYSOCK: "/x" });
+  check("qw sway that calls itself GNOME: sway", [r.out.includes("desktop = sway"), r.out.includes("choice = none"), r.out.includes("provider = nobody")].join(), "true,true,true");
+  // The user's choice, on a desktop where both run.
+  const uds = (json, jsonc) => { const d = join(root, `ud${n++}`); mkdirSync(d, { recursive: true }); if (json) writeFileSync(join(d, "claude-desktop-extra.json"), json); if (jsonc) writeFileSync(join(d, "claude-desktop-extra.jsonc"), jsonc); return d; };
+  const pick = (kde, more = {}) => JSON.stringify({ quickWriteRoute: { kde, ...more } });
+  const locked = (v) => `{ // mine\n  "quickWriteRoute": { "kde": ${JSON.stringify(v)}, },\n}\n`;
+  if (spawnSync("python3", ["--version"]).status !== 0) console.log("  SKIP qw choice: no python3");
+  else for (const [label, ud, env, provider, how] of [
+    ["nobody chose", uds(), {}, "Claude Desktop Extra", "the default, nobody chose"],
+    ["Anthropic chosen", uds(pick("anthropic")), {}, "Anthropic", "chosen in Settings"],
+    ["ours chosen", uds(pick("extra")), {}, "Claude Desktop Extra", "chosen in Settings"],
+    ["a choice for GNOME only", uds(JSON.stringify({ quickWriteRoute: { gnome: "anthropic" } })), {}, "Claude Desktop Extra", "the default, nobody chose"],
+    ["no valid value", uds(pick("both")), {}, "Claude Desktop Extra", "the default, nobody chose"],
+    ["not an object", uds('{ "quickWriteRoute": "anthropic" }'), {}, "Claude Desktop Extra", "the default, nobody chose"],
+    ["the .jsonc wins", uds(pick("extra"), locked("anthropic")), {}, "Anthropic", "set in claude-desktop-extra.jsonc, the choice is locked"],
+    ["a broken .jsonc is skipped", uds(pick("anthropic"), "{ broken"), {}, "Anthropic", "chosen in Settings"],
+    ["the kill switch is above it", uds(pick("extra"), locked("extra")), { CDB_QUICK_WRITE_WAYLAND: "0" }, "Anthropic", "set by CDB_QUICK_WRITE_WAYLAND=0, the choice is locked"],
+  ]) {
+    rmSync(argsFile, { force: true });
+    r = run(kt, { ...KDE, KV: "6.7.2", UD: ud, ...env });
+    check(`qw choice, ${label}: ${provider}`, [r.status, r.out.includes(`provider = ${provider}\nchoice = Claude Desktop Extra or Anthropic: ${how}`), existsSync(argsFile)].join(), `0,true,${provider !== "Anthropic"}`);
+  }
+  r = run(kt, { ...KDE, KV: "6.5.0", UD: uds(pick("extra")) });
+  check("qw choice: ignored where only one version runs", /provider = Anthropic\nchoice = none/.test(r.out), true);
   r = run(tree({}), { XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "COSMIC" });
-  check("qw COSMIC", r.out.includes("not available on COSMIC: this package has no Quick write backend"), true);
+  check("qw COSMIC", r.out.includes("desktop = COSMIC\nprovider = nobody\n") && r.out.includes("not available: this package has no Quick write backend for this desktop\n"), true);
+});
+
+// ---------------------------------------------------------------- D17
+// Issue #400: on a Wayland session that names no wlroots compositor the app can
+// ask wlroots-bridge's doctor (setting computerUseWlrootsProbe, default off).
+// --diagnose must mark the same bridge, and exactly one.
+console.log("D17: --diagnose marks the bridge the app uses on a labwc-like session");
+safe("D17", () => {
+  const root = join(scratch, "d17");
+  const GOOD = { contract: 1, bridge: "wlroots-bridge", backend: "wlroots", session_match: true, backend_reachable: true,
+    backend_error: null, session_supported: false, globals: { foreign_toplevel_wlr: 3, foreign_toplevel_ext: 1 } };
+  let n = 0;
+  // o: doctor (object, or a string printed as is), exit, settings (.json
+  // object) or json (text), jsonc (text), env, wlroots (script override),
+  // noWlroots (the bundled bridge is absent).
+  const run = (o = {}) => {
+    const dir = join(root, String(++n));
+    const home = join(dir, "home");
+    const conf = join(home, ".config", "Claude");
+    mkdirSync(conf, { recursive: true });
+    if (o.settings) writeFileSync(join(conf, "claude-desktop-extra.json"), JSON.stringify(o.settings));
+    if (o.jsonc) writeFileSync(join(conf, "claude-desktop-extra.jsonc"), o.jsonc);
+    if (o.json) writeFileSync(join(conf, "claude-desktop-extra.json"), o.json);
+    const calls = join(dir, "calls");
+    const doc = typeof o.doctor === "string" ? o.doctor : JSON.stringify(o.doctor || GOOD, null, 2);
+    const electron = fakeTree(join(dir, "tree"), {
+      "x11-bridge": "#!/bin/sh\necho 'x11-bridge 0.1.0'\n",
+      "wlroots-bridge": o.wlroots || `#!/bin/sh\ncase "$1" in --version) echo 'wlroots-bridge 0.1.0';; doctor) echo doctor >> ${calls}; cat <<'JSON'\n${doc}\nJSON\nexit ${o.exit || 0};; *) exit 2;; esac\n`,
+    });
+    if (o.noWlroots) rmSync(join(dir, "tree", "resources", "wlroots-bridge"));
+    const r = spawnSync(BASH, [o.launcher || launcherPath, "--diagnose"], {
+      env: { PATH: o.path || "/usr/bin:/bin", HOME: home, CLAUDE_ELECTRON: electron, XDG_RUNTIME_DIR: join(dir, "run"),
+             XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-9", XDG_CURRENT_DESKTOP: "labwc:wlroots", ...(o.env || {}) },
+      encoding: "utf8", timeout: 90000 });
+    const out = r.stdout || "";
+    const used = out.split("\n").filter((l) => / runs = .*\(used on this session\)$/.test(l)).map((l) => l.split(" ")[0]).join(",");
+    const notes = out.split("\n").filter((l) => /computerUseWlrootsProbe/.test(l));
+    const doctors = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").length : 0;
+    const runs = out.split("\n").filter((l) => / runs = /.test(l)).map((l) => l.replace(/\(\/[^)]*\/resources\//, "(<res>/"));
+    const said = out.split("\n").filter((l) => /computerUseWlrootsProbe|can serve this session/.test(l)).length;
+    return { status: r.status, out, used, notes, doctors, runs, said };
+  };
+  const HINT = "  wlroots-bridge can serve this session: switch it on in Settings -> Extra -> Computer Use (computerUseWlrootsProbe)";
+  const ON = { computerUseWlrootsProbe: true };
+  let r = run();
+  check("setting off: exit 0, x11-bridge is the session's bridge", `${r.status} ${r.used}`, "0 x11-bridge");
+  check("setting off, doctor would pass: one hint line", r.notes.join("\n"), HINT);
+  check("setting off: the hint follows the wlroots-bridge line",
+    r.out.includes(`\nwlroots-bridge runs = ok wlroots-bridge 0.1.0\n${HINT}\n`), true);
+  const offDoctors = r.doctors;
+  check("setting off: doctor is asked once", offDoctors, 1);
+  r = run({ settings: ON });
+  check("setting on, passing doctor: wlroots-bridge is marked too", r.used, "x11-bridge,wlroots-bridge");
+  check("setting on, passing doctor: no note", r.notes.length, 0);
+  check("setting on: doctor is asked once", r.doctors, 1);
+  check("setting on: the doctor section still reports it", /\[wlroots-bridge\] .*\n {2}doctor: contract=1 /.test(r.out), true);
+  r = run({ jsonc: '{\n  // mine\n  "computerUseWlrootsProbe": true,\n}\n' });
+  check("setting on in the .jsonc (comment, trailing comma)", r.used, "x11-bridge,wlroots-bridge");
+  r = run({ settings: ON, jsonc: '{ "computerUseWlrootsProbe": false }' });
+  check(".jsonc false wins over .json true", r.used, "x11-bridge");
+  r = run({ settings: { computerUseWlrootsProbe: "true" } });
+  check('setting "true" (a string) is off', `${r.used} ${r.notes.join("\n")}`, `x11-bridge ${HINT}`);
+  r = run({ settings: ON, jsonc: '{ "computerUseWlrootsProbe": "true" }' });
+  check("a non-boolean in the .jsonc wins and is off", r.used, "x11-bridge");
+
+  const bad = (label, o, why) => {
+    const x = run({ settings: ON, ...o });
+    check(`setting on, ${label}: fallback marked`, x.used, "x11-bridge");
+    check(`setting on, ${label}: the failed check is named`, x.notes.length === 1 && why.test(x.notes[0]), true);
+    const off = run(o);
+    check(`setting off, ${label}: no hint`, `${off.status} ${off.notes.length} ${off.used}`, "0 0 x11-bridge");
+  };
+  bad("session_match false", { doctor: { ...GOOD, session_match: false } }, /is not used: .*session_match is not true/);
+  bad("backend_reachable false", { doctor: { ...GOOD, backend_reachable: false } }, /backend_reachable is not true/);
+  bad("foreign_toplevel_wlr null", { doctor: { ...GOOD, globals: { foreign_toplevel_wlr: null, foreign_toplevel_ext: 1 } } }, /foreign_toplevel_wlr is not a number/);
+  bad("contract 2", { doctor: { ...GOOD, contract: 2 } }, /contract is not 1/);
+  bad("doctor exits non-zero", { exit: 1 }, /doctor failed \(exit 1\)/);
+  bad("doctor prints garbage", { doctor: '{"contract":1, truncated' }, /doctor printed no JSON object/);
+  bad("wlroots-bridge cannot run", { wlroots: "#!/bin/sh\nexit 1\n" }, /is not used: wlroots-bridge cannot run/);
+
+  for (const desk of ["GNOME", "KDE"]) {
+    const env = { XDG_CURRENT_DESKTOP: desk };
+    const off = run({ env }), on = run({ env, settings: ON });
+    check(`${desk}: the setting changes no mark and adds no note`,
+      `${on.used === off.used} ${off.notes.length + on.notes.length} ${/(^|,)wlroots-bridge/.test(on.used)}`, "true 0 false");
+  }
+  for (const v of ["SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "UMBRIEL_SOCKET"]) {
+    r = run({ env: { [v]: "/x" }, settings: ON });
+    check(`${v}: marks as before, no note`, `${r.used} ${r.notes.length}`, "x11-bridge,wlroots-bridge 0");
+  }
+  // Sessions the probe never touches: nothing is said about it, and the `runs =`
+  // lines are the ones the release before the probe (v19.56994.1-3) prints.
+  const USED = " (used on this session)";
+  const released = (wlrootsUsed) => [
+    `x11-bridge runs = ok x11-bridge 0.1.0${USED}`,
+    `wlroots-bridge runs = ok wlroots-bridge 0.1.0${wlrootsUsed ? USED : ""}`,
+    "gnome-portal-bridge runs = MISSING (<res>/gnome-portal-bridge)",
+    "kwin-portal-bridge runs = MISSING (<res>/kwin-portal-bridge)",
+  ].join("\n");
+  const X11 = { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" };
+  for (const [label, env, wlrootsUsed] of [
+    ["sway", { XDG_CURRENT_DESKTOP: "sway", SWAYSOCK: "/x" }, true],
+    ["GNOME", { XDG_CURRENT_DESKTOP: "GNOME" }, false],
+    ["KDE", { XDG_CURRENT_DESKTOP: "KDE" }, false],
+    ["niri", { XDG_CURRENT_DESKTOP: "niri", NIRI_SOCKET: "/x" }, true],
+    ["x11 type with WAYLAND_DISPLAY", X11, false],
+    ["x11 type with WAYLAND_DISPLAY and SWAYSOCK", { ...X11, SWAYSOCK: "/x" }, true],
+    ["x11 type with WAYLAND_DISPLAY on GNOME", { ...X11, XDG_CURRENT_DESKTOP: "GNOME" }, false],
+    ["CLAUDE_CU_MODE=kwin-wayland on labwc", { CLAUDE_CU_MODE: "kwin-wayland" }, false],
+  ]) {
+    for (const [state, settings] of [["off", undefined], ["on", ON]]) {
+      const x = run({ env, settings });
+      check(`${label}, switch ${state}: nothing said about the probe`, `${x.status} ${x.said}`, "0 0");
+      check(`${label}, switch ${state}: the released runs = lines`, x.runs.join("\n"), released(wlrootsUsed));
+    }
+  }
+  // A desktop named sway or Hyprland without its variable: said, never probed.
+  const lost = (desk, name) => `  the desktop is named ${desk} but ${name} is not set in this environment: on ${desk}, start Claude Desktop from inside the session; on another compositor the desktop has to carry its own name for the switch computerUseWlrootsProbe to apply`;
+  for (const [current, desk, name] of [["sway:wlroots", "sway", "SWAYSOCK"], ["Hyprland", "Hyprland", "HYPRLAND_INSTANCE_SIGNATURE"],
+                                       ["hyprland", "Hyprland", "HYPRLAND_INSTANCE_SIGNATURE"]]) {
+    const env = { XDG_CURRENT_DESKTOP: current };
+    for (const [state, settings] of [["off", undefined], ["on", ON]]) {
+      const x = run({ env, settings });
+      check(`${current} without ${name}, switch ${state}: the one line`, x.notes.join("\n"), lost(desk, name));
+      check(`${current} without ${name}, switch ${state}: no probe mark, no hint`,
+        `${x.used} ${x.out.includes("can serve this session")}`, "x11-bridge false");
+    }
+    r = run({ env: { ...env, [name]: "/x" }, settings: ON });
+    check(`${current} with ${name}: no line, wlroots-bridge marked`, `${r.said} ${r.used}`, "0 x11-bridge,wlroots-bridge");
+  }
+  // The app trims each part of the desktop name.
+  for (const [current, desk, name] of [[" sway", "sway", "SWAYSOCK"], ["sway ", "sway", "SWAYSOCK"], ["\tsway", "sway", "SWAYSOCK"],
+                                       ["foo: Hyprland", "Hyprland", "HYPRLAND_INSTANCE_SIGNATURE"]]) {
+    for (const [state, settings] of [["off", undefined], ["on", ON]]) {
+      const x = run({ env: { XDG_CURRENT_DESKTOP: current }, settings });
+      check(`${JSON.stringify(current)}, switch ${state}: the line, no mark, no hint`,
+        `${x.notes.join("\n") === lost(desk, name)} ${x.used} ${x.out.includes("can serve this session")}`, "true x11-bridge false");
+    }
+  }
+  // The session type's case is the app's to ignore.
+  const typeOnly = { XDG_SESSION_TYPE: "Wayland", WAYLAND_DISPLAY: "" };
+  r = run({ env: typeOnly, settings: ON });
+  check('XDG_SESSION_TYPE="Wayland" without WAYLAND_DISPLAY: probed', /(^|,)wlroots-bridge/.test(r.used), true);
+  r = run({ env: { ...typeOnly, XDG_CURRENT_DESKTOP: "sway" } });
+  check('XDG_SESSION_TYPE="Wayland" without WAYLAND_DISPLAY, sway-named: the line', r.notes.join("\n"), lost("sway", "SWAYSOCK"));
+  // "X11" with WAYLAND_DISPLAY is not an explicit x11 to the launcher: it hands
+  // the app XDG_SESSION_TYPE=wayland, so the report answers for that.
+  r = run({ env: { XDG_SESSION_TYPE: "X11" }, settings: ON });
+  check('XDG_SESSION_TYPE="X11" with WAYLAND_DISPLAY: passed to the app as wayland, probed',
+    `${r.out.includes("XDG_SESSION_TYPE = wayland (as passed to the app; raw from the session: X11)")} ${/(^|,)wlroots-bridge/.test(r.used)}`, "true true");
+  r = run({ env: { XDG_CURRENT_DESKTOP: "swaybar-demo" }, settings: ON });
+  check("swaybar-demo is not sway: probed as any other desktop", `${r.said} ${r.used}`, "0 x11-bridge,wlroots-bridge");
+  r = run({ env: { XDG_CURRENT_DESKTOP: "sway" }, settings: { computerUseBackgroundDisplay: { enabled: true, kind: "x11", display: ":99" } } });
+  check("sway-named with a background display: no line", r.said, 0);
+  // The app's JSON.parse refuses NaN and Infinity, in the settings and in doctor.
+  r = run({ json: '{ "computerUseWlrootsProbe": true, "x": NaN }' });
+  check("NaN in the .json: the file counts for nothing", r.used, "x11-bridge");
+  r = run({ json: '{ "computerUseWlrootsProbe": true, "x": -Infinity }' });
+  check("-Infinity in the .json: the file counts for nothing", r.used, "x11-bridge");
+  r = run({ settings: ON, jsonc: '{ "computerUseWlrootsProbe": true, "x": Infinity }' });
+  check("Infinity in a .jsonc that names the key: off", r.used, "x11-bridge");
+  r = run({ settings: ON, jsonc: '{ "computerUseWlrootsProbe": true, "x": NaN }' });
+  check("NaN in a .jsonc that names the key: off", r.used, "x11-bridge");
+  for (const word of ["NaN", "Infinity"]) {
+    r = run({ settings: ON, doctor: JSON.stringify(GOOD).replace(/}$/, `,"x":${word}}`) });
+    check(`${word} in the doctor JSON: not used, said`, `${r.used} ${/doctor printed no JSON object$/.test(r.notes.join("\n"))}`, "x11-bridge true");
+  }
+  // No bundled bridge at all.
+  r = run({ noWlroots: true, settings: ON });
+  check("bundled bridge missing, switch on: said", r.notes.join("\n"),
+    "  computerUseWlrootsProbe is on, but wlroots-bridge is not used: wlroots-bridge is missing");
+  r = run({ noWlroots: true });
+  check("bundled bridge missing, switch off: nothing said", `${r.status} ${r.said}`, "0 0");
+  // An override that does not resolve or run: the app never asks the bundled bridge instead.
+  const broken = join(root, "broken-bridge");
+  writeExe(broken, "#!/bin/sh\nexit 1\n");
+  for (const [label, bin, why] of [["missing", join(root, "nope"), /is not used: WLROOTS_BRIDGE_BIN is set to a file that cannot be executed$/],
+                                   ["cannot run", broken, /is not used: wlroots-bridge cannot run \(WLROOTS_BRIDGE_BIN=.*broken-bridge\)$/]]) {
+    const env = { WLROOTS_BRIDGE_BIN: bin };
+    const on = run({ env, settings: ON }), off = run({ env });
+    check(`override ${label}, switch on: no mark, the override is named`,
+      `${/(^|,)wlroots-bridge/.test(on.used)} ${on.notes.length === 1 && why.test(on.notes[0])}`, "false true");
+    check(`override ${label}, switch off: no hint`, off.notes.length, 0);
+  }
+  // Without a python3 that works the switch cannot be read.
+  const bins = (name, python) => {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    for (const d of ["/usr/bin", "/bin"]) {
+      for (const t of readdirSync(d)) {
+        if (/^python/.test(t)) continue;
+        try { symlinkSync(join(d, t), join(dir, t)); } catch (e) { if (e.code !== "EEXIST") throw e; }
+      }
+    }
+    if (python) writeExe(join(dir, "python3"), python);
+    return dir;
+  };
+  // The launcher adds /usr/bin to any PATH, so "missing" takes a copy that does not.
+  const bare = join(root, "launcher-bare-path.sh");
+  const addsDirs = /^for _d in \/usr\/local\/bin \/usr\/bin [^\n]*; do$/m;
+  check("the launcher line that adds the system folders is where expected", addsDirs.test(launcherSrc), true);
+  writeFileSync(bare, launcherSrc.replace(addsDirs, "for _d in; do"));
+  for (const [label, path, launcher, why] of [["missing", bins("nopython", ""), bare, "python3 is needed to read claude-desktop-extra.json"],
+                                              ["failing", bins("badpython", "#!/bin/sh\nexit 1\n"), launcherPath, "the settings files could not be read"]]) {
+    r = run({ path, launcher, settings: ON });
+    check(`python3 ${label}: said as unknown, nothing claimed`, `${r.used} | ${r.notes.join("\n")}`,
+      `x11-bridge |   computerUseWlrootsProbe = unknown (${why})`);
+  }
+  // The contract lets doctor take 5 s; the probe waits 6.
+  r = run({ settings: ON, wlroots: `#!/bin/sh\ncase "$1" in --version) echo 'wlroots-bridge 0.1.0';; doctor) sleep 4; echo '${JSON.stringify(GOOD)}';; *) exit 2;; esac\n` });
+  check("doctor answering after 4 s still counts", r.used, "x11-bridge,wlroots-bridge");
+  const target = { computerUseBackgroundDisplay: { enabled: true, kind: "x11", display: ":99" } };
+  r = run({ settings: { ...ON, ...target } });
+  check("background display: no probe, no note", `${r.used} ${r.notes.length}`, "x11-bridge 0");
+  r = run({ env: { NIRI_SOCKET: "/x" }, settings: target });
+  check("background display on a niri session: marks as before", r.used, "x11-bridge,wlroots-bridge");
+  r = run({ env: { XDG_SESSION_TYPE: "x11", WAYLAND_DISPLAY: "", DISPLAY: ":0" }, settings: ON });
+  check("X11 session: x11-bridge only, no probe", `${r.used} ${r.notes.length}`, "x11-bridge 0");
 });
 
 rmSync(scratch, { recursive: true, force: true });

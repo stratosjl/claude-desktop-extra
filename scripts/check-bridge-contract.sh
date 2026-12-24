@@ -30,16 +30,18 @@
 # null), present even without a compositor, and the per-kept-window
 # `coveredBy` field of its masked zoom report (a string compiled into the
 # binary). The values need a live compositor; the keys and the report field
-# do not. `--wlroots-caps <file>` runs only this check;
+# do not. The same check pins `foreign_toplevel_wlr` in the binary, the doctor
+# `globals` field the app's bridge choice reads (issue #400).
+# `--wlroots-caps <file>` runs only this check;
 # build-patched-tarball.sh calls it on the bundled wlroots-bridge. A binary
 # that cannot run here is checked by the field names compiled into it.
 #
-# Quick write on Wayland (issue #394) needs `quick-write` in wlroots-bridge and
-# kwin-portal-bridge, and `hold-watch` in x11-bridge (the KDE key watcher).
+# Quick write on Wayland (issue #394) needs `quick-write` in wlroots-bridge,
+# kwin-portal-bridge and gnome-portal-bridge, and `hold-watch` in x11-bridge (the KDE key watcher).
 # With an older bridge Quick write would be missing on Wayland without a word.
 # Started without `activate` the helper only looks; without a desktop it prints
 # one JSON line, `ready` or `unavailable`, and exits 0 on the closed stdin.
-# `--quick-write <file>` runs only this check on one of the three (told by the
+# `--quick-write <file>` runs only this check on one of them (told by the
 # file name); build-patched-tarball.sh calls it on each bundled one. A binary
 # that cannot run on this host is checked by the compiled-in name instead.
 #
@@ -54,10 +56,10 @@ if (( $# == 2 )) && [[ "$1" == --x11-caps && -f "$2" ]]; then
     x11_caps_only="$2"
 elif (( $# == 2 )) && [[ "$1" == --wlroots-caps && -f "$2" ]]; then
     wl_caps_only="$2"
-elif (( $# == 2 )) && [[ "$1" == --quick-write && -f "$2" && "${2##*/}" =~ ^(wlroots|kwin-portal|x11)-bridge$ ]]; then
+elif (( $# == 2 )) && [[ "$1" == --quick-write && -f "$2" && "${2##*/}" =~ ^(wlroots|kwin-portal|gnome-portal|x11)-bridge$ ]]; then
     qw_only="$2"
 elif (( $# != 1 )) || [[ ! -d "$1" ]]; then
-    echo >&2 "usage: $0 <dir-with-bridges> | --x11-caps <x11-bridge> | --wlroots-caps <wlroots-bridge> | --quick-write <wlroots-bridge|kwin-portal-bridge|x11-bridge>"
+    echo >&2 "usage: $0 <dir-with-bridges> | --x11-caps <x11-bridge> | --wlroots-caps <wlroots-bridge> | --quick-write <wlroots-bridge|kwin-portal-bridge|gnome-portal-bridge|x11-bridge>"
     exit 2
 fi
 dir="${1}"
@@ -304,13 +306,19 @@ check_wl_caps() {
         else
             fail "wlroots-bridge: masked zoom report" "the binary has no coveredBy (older wlroots-bridge: no per-window shown / reason / coveredBy)"
         fi
+        # The app picks this bridge by it (issue #400); null without a compositor.
+        if grep -aq foreign_toplevel_wlr "$bin"; then
+            pass "wlroots-bridge: doctor globals.foreign_toplevel_wlr"
+        else
+            fail "wlroots-bridge: doctor globals" "the binary has no foreign_toplevel_wlr (sessions found by asking the bridge would all stay on the fallback)"
+        fi
     elif [[ "$RC" == 126 || "$RC" == 127 ]] || ! "$bin" --version >/dev/null 2>&1; then
         # Not runnable here (foreign architecture): the serde field names are
         # string literals in the static binary.
-        if grep -aq screenshot_mask_mode "$bin" && grep -aq screenshot_mask_protocol "$bin" && grep -aq coveredBy "$bin"; then
-            pass "wlroots-bridge: screenshot_mask_mode, screenshot_mask_protocol and coveredBy present in the binary (not runnable on this host)"
+        if grep -aq screenshot_mask_mode "$bin" && grep -aq screenshot_mask_protocol "$bin" && grep -aq coveredBy "$bin" && grep -aq foreign_toplevel_wlr "$bin"; then
+            pass "wlroots-bridge: screenshot_mask_mode, screenshot_mask_protocol, coveredBy and foreign_toplevel_wlr present in the binary (not runnable on this host)"
         else
-            fail "wlroots-bridge: mask report" "the binary has no screenshot_mask_mode / screenshot_mask_protocol / coveredBy (older wlroots-bridge; not runnable on this host)"
+            fail "wlroots-bridge: mask report" "the binary has no screenshot_mask_mode / screenshot_mask_protocol / coveredBy / foreign_toplevel_wlr (older wlroots-bridge; not runnable on this host)"
         fi
     else
         fail "wlroots-bridge: doctor mask mode" "doctor exited $RC: ${ERR:0:120}"
@@ -401,7 +409,7 @@ check_bridge() {
 
     [[ "$name" == x11-bridge ]] && check_x11_caps "$bin"
     [[ "$name" == wlroots-bridge ]] && check_wl_caps "$bin"
-    [[ "$name" == wlroots-bridge || "$name" == kwin-portal-bridge || "$name" == x11-bridge ]] && check_quick_write "$bin"
+    [[ "$name" == @(wlroots|kwin-portal|gnome-portal|x11)-bridge ]] && check_quick_write "$bin"
 
     sb="$(sandbox)"
     run_bridge "$sb" "$bin" session-end
