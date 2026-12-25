@@ -7,6 +7,10 @@ serves for the Code tab. **Not yet measured live on claude.ai.** Note (v18.19841
 (`{hold:t,sessionRef:n}=e`; `div` with `role:"status","aria-live":"polite","data-find-omitted":""` and the class
 `max-w-full text-footnote min-w-0 text-secondary`), the rail with `id:"pullRequests",title:` in `cf74bc599-*`.
 The label `"Session details"` moved to its own chunk `cd7474008-*` (a helper that returns the translated label).
+**Re-checked statically on v20.3155.1 (2026-12-25), still not live:** same chunks (`c3fef5c6f-*`, `cf74bc599-*`,
+`cd7474008-*`), same notice div and class. The rail `aside` now carries `onFocusCapture` / `onBlurCapture`
+between `tabIndex:-1` and `className` (the earlier `onMouseDownCapture` / `onClickCapture` /
+`onDoubleClickCapture` are gone); the page half's anchors (fiber props, `aria-label`, `children`) are unchanged.
 
 This covers the 1P half of the PR auto-archive delay's UI:
 [`add_feature_auto_archive_grace_web.nim`](../patches/community/add_feature_auto_archive_grace_web.nim)
@@ -31,7 +35,7 @@ The desktop-side preconditions are the `cdbExtra` bridge in `.vite/build/mainVie
 
 | Anchor | Where | Expected on the 4.23118.0 chunks | If it breaks |
 |---|---|---|---|
-| The Code route: `location.pathname` matches `^/epitaxy(/|$)` | page `ROUTE` | the main bundle routes `"/epitaxy"`; shared with panel tabs | Nothing is scanned and nothing logs (no anchor to test against). Check with recipe 1 |
+| The Code route: `location.pathname` matches `^/epitaxy(/|$)` | page `ROUTE` | the main bundle routes `"/epitaxy"` | Nothing is scanned and nothing logs (no anchor to test against). Check with recipe 1 |
 | Hold notice element: `[role="status"][aria-live="polite"]` | page `findViews` | two shapes from the `{hold,sessionRef}` component: `div[role=status][aria-live=polite][data-find-omitted]` with class `max-w-full text-footnote min-w-0 text-secondary` (most holds), or, for an on-screen hold of a local session, `div[data-find-omitted]` (class `flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1.5 text-footnote`) wrapping `span[role=status][aria-live=polite][aria-atomic=true]` (class `min-w-0 text-secondary`) and an optional "Stop task and archive" button | A role change hides the notice from the scan; any role=status element mentioning "archiv" without the props below logs `notice-props` |
 | Fiber props `{hold, sessionRef}` on an ancestor of the notice element, within 40 `return` hops (searched, not counted) | page `ownerWith` / `isNoticeProps` | the notice component destructures `{hold:t,sessionRef:n}=e`; the inner on-screen component has `{sessionRef}` only, so the walk goes past it | `notice-props` |
 | The notice root = the first host element under that component | page `hostRoot` | the `div` above (either shape); the line goes right after it as a sibling, outside the live region | `notice-root` |
