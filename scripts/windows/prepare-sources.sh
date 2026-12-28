@@ -4,8 +4,8 @@
 # The fork never edits upstream files in place (that is what keeps the scheduled
 # upstream sync conflict-free). The upstream files the Windows build needs
 # changed - the win32 gates of the shipped features, the Windows Settings ->
-# Extra nav and Community list, Windows fixes (diff views git resolution,
-# quick open path joins, theme engine details, the 3P folder),
+# Extra nav and Community list, Windows fixes (quick open path joins,
+# theme engine details, the 3P folder),
 # apply_patches.py --windows, the windows category of run-feature-tests.sh, the
 # patches/windows Makefile rule and the Windows test cases - live in
 # scripts/windows/upstream-overlay.patch and

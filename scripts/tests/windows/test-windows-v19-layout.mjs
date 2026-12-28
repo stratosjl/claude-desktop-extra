@@ -41,7 +41,7 @@ let pass = 0, fail = 0;
 const ok = (c, n) => { if (c) { pass++; console.log("  ok   " + n); } else { fail++; console.log("  FAIL " + n); } };
 const run = (bin, file) => { const r = spawnSync(bin, [file], { encoding: "utf8" }); return { status: r.status, out: (r.stdout || "") + (r.stderr || "") }; };
 for (const n of ["core/add_growthbook_overrides", "community/add_feature_jira_tracker", "community/add_feature_auto_archive_grace",
-  "community/add_feature_allow_non_anthropic_models", "community/add_feature_auto_archive_grace_ion", "community/add_feature_files_quick_open", "windows/add_windows_profiles"]) {
+  "community/add_feature_allow_non_anthropic_models", "community/add_feature_custom_models", "community/add_feature_auto_archive_grace_ion", "community/add_feature_files_quick_open", "windows/add_windows_profiles"]) {
   if (!existsSync(P(n))) { console.log("  FAIL patch binary missing (run make in patches/): " + P(n)); process.exit(1); }
 }
 const scratch = mkdtempSync(join(tmpdir(), "cdb-v19-"));
@@ -211,7 +211,7 @@ try {
     ok(st.status === 0, "real bundle: index.js staged with its chunks" + (st.status === 0 ? "" : ": " + st.stderr));
     if (readFileSync(staged, "latin1").includes("__cdb")) console.log("  SKIP real bundle: " + APP + " is already patched");
     else for (const n of ["core/add_growthbook_overrides", "community/add_feature_jira_tracker", "community/add_feature_auto_archive_grace",
-      "community/add_feature_allow_non_anthropic_models"]) {
+      "community/add_feature_allow_non_anthropic_models", "community/add_feature_custom_models"]) {
       const f = join(scratch, "real.js"); cpSync(staged, f);
       const r = run(P(n), f), t = readFileSync(f);
       ok(r.status === 0 && !t.equals(readFileSync(staged)), "real bundle: " + n + " applies" + (r.status === 0 ? "" : ": " + r.out.trim().split("\n").filter((l) => /FAIL|rror/.test(l)).join(" | ")));

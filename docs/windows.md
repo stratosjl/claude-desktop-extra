@@ -5,7 +5,7 @@ A portable Windows build of Anthropic's official Claude Desktop with this projec
 - **Profiles**: several separate Claude instances side by side, each with its own sign-in, settings and Claude Code configuration.
 - **Settings → Extra**, with these panels:
   - **Themes**: the [theme engine](themes.md), its bundled palettes and the <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> picker.
-  - **Community**: the opt-in features. They are diff view modes, panel tabs and files quick open (<kbd>Ctrl</kbd>+<kbd>P</kbd>) in the [Code tab](code-tab.md); load large sessions in full; allow non-Anthropic models (3P gateways); the theme picker; developer tools; the [Jira issue tracker](jira-tracker.md) (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd>); and the [auto-archive delay](auto-archive-grace.md) after a PR merges or closes.
+  - **Community**: the opt-in features. They are files quick open (<kbd>Ctrl</kbd>+<kbd>P</kbd>) in the [Code tab](code-tab.md); load large sessions in full; allow non-Anthropic models (3P gateways); the theme picker; developer tools; the [Jira issue tracker](jira-tracker.md) (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd>); and the [auto-archive delay](auto-archive-grace.md) after a PR merges or closes.
   - **Models**: [custom models](custom-models.md) from other providers in the Code tab's picker.
   - **Anthropic**: [feature flag overrides](feature-flags.md).
 
@@ -81,7 +81,7 @@ Save hand-edited files as **UTF-8 without a byte-order mark**: Notepad's default
 
 ## Logs
 
-`%APPDATA%\Claude\logs\` (or `%APPDATA%\Claude-<name>\logs\`): `claude-patches.log` holds our lines (`[win-profiles]`, `[ExtraSettings]`, `[CustomThemes]`, `[custom-models]`, `[DiffViews]`, ...), `custom-models.log` the routed requests, `main.log` the app's own log.
+`%APPDATA%\Claude\logs\` (or `%APPDATA%\Claude-<name>\logs\`): `claude-patches.log` holds our lines (`[win-profiles]`, `[ExtraSettings]`, `[CustomThemes]`, `[custom-models]`, `[files-quick-open]`, ...), `custom-models.log` the routed requests, `main.log` the app's own log.
 
 ## How it is built
 
@@ -120,7 +120,7 @@ scripts/windows/build-windows.sh --nupkg AnthropicClaude-<version>-full.nupkg --
 
 The absorption probe copies the 3P setup window (about 7,000 files) per ion patch; on Windows with real-time antivirus scanning this step takes several minutes.
 
-The Windows version stream is not the Linux one (Windows usually ships first), so a Windows build can meet a bundle the patches were not yet re-fitted to; the build then fails like a Linux build would.
+The Windows version stream is not the Linux one (Windows usually ships first, but Anthropic can also go back to an older version there, as from 20.3155.1 to 19.39161.8), so a Windows build can meet a bundle the patches were not yet re-fitted to, or no longer match; the build then fails like a Linux build would.
 
 ## Staying in sync with upstream
 
@@ -130,12 +130,12 @@ This fork follows [patrickjaja/claude-desktop-extra](https://github.com/patrickj
   - the `win32` gates of the shipped features;
   - the Windows Settings → Extra nav and Community list (`js/extra_settings_page.js`);
   - Windows fixes:
-    - git resolved from PATH only, with no console window, in diff views;
     - native path joins in files quick open;
     - drive-letter project folders (`C:\work`, `C:/work`) in the Jira tracker;
     - the theme caption colors, BOM-tolerant config reads, and no app menu in the theme picker;
     - the Windows 3P folder;
   - re-fits of upstream patches to shapes Anthropic's Windows build moved before the Linux one (19.9903.1): the GrowthBook features-store setter (`add_growthbook_overrides`), the Jira tracker's session-manager accessor, the archive-grace worktree-inspection anchor and its 3P UI chunks (`var` locals, chunk-top import aliases, an aside without capture handlers), the Setup window's feature map in allow-non-Anthropic-models, and a member call named like the fork wrapper in files quick open (not a fork site); `scripts/tests/windows/test-windows-v19-layout.mjs` covers each;
+  - older shapes kept next to upstream's newer ones, because Anthropic's Windows version can lag the Linux one: the custom-models session-manager constructor and after-turn Remote Control check, which Windows 19.39161.8 still has in the form Linux dropped after 19.39161;
   - `apply_patches.py --windows`, the `windows` category of `scripts/run-feature-tests.sh`, the `patches/windows` Makefile rule and the Makefile's `NAME.exe` copy on Windows;
   - the Windows cases in the Extra settings DOM test.
 

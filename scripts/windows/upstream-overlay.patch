@@ -1,5 +1,5 @@
 diff --git a/js/allow_non_anthropic_models.js b/js/allow_non_anthropic_models.js
-index dffbee5..1cabb5f 100644
+index 29f10e4..b734f29 100644
 --- a/js/allow_non_anthropic_models.js
 +++ b/js/allow_non_anthropic_models.js
 @@ -34,7 +34,7 @@
@@ -12,7 +12,7 @@ index dffbee5..1cabb5f 100644
      return;
    }
 diff --git a/js/auto_archive_grace_web_main.js b/js/auto_archive_grace_web_main.js
-index da0cf33..6050928 100644
+index 5739c4d..a3449ac 100644
 --- a/js/auto_archive_grace_web_main.js
 +++ b/js/auto_archive_grace_web_main.js
 @@ -15,9 +15,16 @@
@@ -33,76 +33,8 @@ index da0cf33..6050928 100644
  
    var _electron = require("electron");
    var _URL = require("url").URL;
-diff --git a/js/diff_views_main.js b/js/diff_views_main.js
-index 3214c79..93578a6 100644
---- a/js/diff_views_main.js
-+++ b/js/diff_views_main.js
-@@ -97,7 +97,7 @@
-  */
- ;/*__CDB_DIFF_VIEWS__*/(function () {
-   "use strict";
--  if (typeof process === "undefined" || process.platform !== "linux") return;
-+  if (typeof process === "undefined" || (process.platform !== "linux" && process.platform !== "win32")) return;
-   if (globalThis.__cdbDiffViewsMain) return;
-   globalThis.__cdbDiffViewsMain = true;
- 
-@@ -719,6 +719,27 @@
-     return typeof e === "string" && e.indexOf(TRUNCATED_MARK) === 0;
-   }
- 
-+  // Windows: spawn("git") would also find a git.exe planted in the session's
-+  // own folder (Windows searches the cwd before PATH). Like upstream, take
-+  // git.exe only from an absolute PATH entry, resolved once.
-+  var WIN = process.platform === "win32";
-+  var gitBinCache;
-+  function gitBin() {
-+    if (!WIN) return "git";
-+    if (gitBinCache !== undefined) return gitBinCache;
-+    gitBinCache = null;
-+    var dirs = String(process.env.PATH || process.env.Path || "").split(";");
-+    for (var i = 0; i < dirs.length; i++) {
-+      var d = dirs[i].replace(/^"|"$/g, "");
-+      if (!d || !_path.win32.isAbsolute(d)) continue;
-+      var p = _path.win32.join(d, "git.exe");
-+      try { if (_fs.statSync(p).isFile()) { gitBinCache = p; break; } } catch (e) {}
-+    }
-+    return gitBinCache;
-+  }
-+  // Upstream's own Windows git calls run with repo hooks and fsmonitor off.
-+  var WIN_GIT_CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor="];
-+
-   // spawn-based collector: manual cap => clean truncation semantics.
-   //
-   // git is the ONE tool of ours treated the way upstream treats it: looked up
-@@ -741,7 +762,15 @@
-     var t = globalThis.__cdbToolPath;
-     var env = Object.assign({}, (t && t.appEnv()) || process.env, extraEnv || {});
-     var child;
--    try { child = _cp.spawn(gitCmd(), args, { cwd: cwd, env: env, stdio: ["ignore", "pipe", "pipe"] }); }
-+    // WIN and gitBin live above this collector; upstream's tool-path harness
-+    // runs the collector on its own, without them.
-+    var win = typeof WIN !== "undefined" && WIN;
-+    var bin = win ? gitBin() : gitCmd();
-+    if (!bin) return cb("git.exe not found on PATH");
-+    try {
-+      child = _cp.spawn(bin, win ? WIN_GIT_CONFIG.concat(args) : args,
-+        { cwd: cwd, env: env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-+    }
-     catch (e) { return cb(String(e && e.message || e)); }
-     var timer = setTimeout(function () { try { child.kill("SIGKILL"); } catch (e) {} }, GIT_TIMEOUT_MS);
-     child.stdout.on("data", function (d) {
-@@ -871,6 +900,9 @@
-   function isSafeRelPath(p) {
-     if (!isNonEmptyString(p)) return false;
-     if (p.charAt(0) === "-" || p.charAt(0) === "/") return false;
-+    // Windows: git reports paths with "/"; a backslash or a drive letter is not
-+    // a repo-relative path it produced.
-+    if (process.platform === "win32" && (p.indexOf("\\") !== -1 || /^[A-Za-z]:/.test(p))) return false;
-     // A NUL cannot survive an argv element and a newline in a path is
-     // pathological; spaces are deliberately ALLOWED, because "my notes.md" is an
-     // ordinary tracked file and rejecting it would drop that one file back to the
 diff --git a/js/extra_settings_main.js b/js/extra_settings_main.js
-index 2bc4ecd..ef77d38 100644
+index 581197e..254c199 100644
 --- a/js/extra_settings_main.js
 +++ b/js/extra_settings_main.js
 @@ -556,7 +556,7 @@
@@ -114,7 +46,7 @@ index 2bc4ecd..ef77d38 100644
      globalThis.__cdbAutoArchiveMergeDelayMinutes = function () { return __cdbEx_aagPref().value; };
    }
  
-@@ -740,6 +740,8 @@
+@@ -828,6 +828,8 @@
    function __cdbEx_3pDir() {
      var ud = _app.getPath("userData");
      if (process.env.CLAUDE_USER_DATA_DIR) return ud;
@@ -123,7 +55,7 @@ index 2bc4ecd..ef77d38 100644
      return /-3p$/.test(ud) ? ud : ud + "-3p";
    }
  
-@@ -5159,8 +5161,6 @@
+@@ -5960,8 +5962,6 @@
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "Code session instructions are Linux only" }; };
        } else if (ch.indexOf("cdb-tray:") === 0) {
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "the tray icon switch is Linux only" }; };
@@ -133,29 +65,30 @@ index 2bc4ecd..ef77d38 100644
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "the Auto-fix ready-to-merge wake is Linux only" }; };
        } else if (ch.indexOf("cdb-session-start:") === 0) {
 diff --git a/js/extra_settings_page.js b/js/extra_settings_page.js
-index 14f9bb9..36d77e8 100644
+index 8012629..a6bb3b6 100644
 --- a/js/extra_settings_page.js
 +++ b/js/extra_settings_page.js
-@@ -618,12 +618,12 @@
+@@ -626,12 +626,13 @@
      { kind: "flags", label: "Anthropic", icon: ICON_FLAGS, tooltip: "Anthropic Features" },
      { kind: "deploy", label: "Deployment", icon: ICON_DEPLOY }
    ];
 -  // On Windows (a downstream Windows build of this patch set) only custom
 -  // models is carried: the other panels drive Linux-only patches or Linux
--  // paths (/etc/claude-desktop) that do not exist there. Computer Use is one of
--  // them: every cdb-cu-status / cdb-cubg / cdb-cu-ax / cdb-cu-ask channel answers "Linux
--  // only" on win32, so the page would hold nothing.
+-  // paths (/etc/claude-desktop) that do not exist there. Cowork (Linux) and
+-  // Computer Use are among them: every cdb-cu-status / cdb-cubg / cdb-cu-ax /
+-  // cdb-cu-ask channel answers "Linux only" on win32, so both would hold nothing.
 -  var WINDOWS_NAV = { models: true };
 +  // On Windows (a downstream Windows build of this patch set) the Deployment
 +  // panel is left out: it reads and writes /etc/claude-desktop, while Windows
 +  // takes managed settings from the registry (SOFTWARE\Policies\Claude).
-+  // Computer Use is left out too: every cdb-cu-status / cdb-cubg / cdb-cu-ax /
-+  // cdb-cu-ask channel answers "Linux only" on win32, so the page would hold nothing.
++  // Cowork (Linux) and Computer Use are left out too: every cdb-cu-status /
++  // cdb-cubg / cdb-cu-ax / cdb-cu-ask channel answers "Linux only" on win32, so
++  // both would hold nothing.
 +  var WINDOWS_NAV = { themes: true, features: true, models: true, flags: true };
    if (/^Win/.test((typeof navigator !== "undefined" && navigator.platform) || "")) {
      NAV_ITEMS = NAV_ITEMS.filter(function (it) { return WINDOWS_NAV[it.kind] === true; });
    }
-@@ -3232,8 +3232,8 @@
+@@ -3326,8 +3327,8 @@
    function restartButton() {
      var restart = el("button", "cdbx-btn", "Restart now");
      restart.type = "button";
@@ -166,7 +99,7 @@ index 14f9bb9..36d77e8 100644
      restart.addEventListener("click", function () {
        restart.disabled = true;
        restart.textContent = "Restarting...";
-@@ -4527,6 +4527,28 @@
+@@ -4610,6 +4611,28 @@
        renderCuEscapeAbortRow
      ] }
    ];
@@ -175,8 +108,8 @@ index 14f9bb9..36d77e8 100644
 +  // its own caption buttons), and a row added upstream stays hidden here until
 +  // its patch is ported and listed. A group left with no row is dropped.
 +  if (/^Win/.test((typeof navigator !== "undefined" && navigator.platform) || "")) {
-+    var WINDOWS_ROWS = [renderDiffViewsRow, renderPanelTabsRow, renderFilesQuickOpenRow, renderCustomModelsRow,
-+      renderAllowNonAnthropicModelsRow, renderTranscriptLimitsRow, renderThemePickerRow, renderDevToolsRow,
++    var WINDOWS_ROWS = [renderFilesQuickOpenRow, renderCustomModelsRow, renderAllowNonAnthropicModelsRow,
++      renderTranscriptLimitsRow, renderThemePickerRow, renderDevToolsRow,
 +      renderAutoArchiveGraceRow, renderJiraTrackerRow];
 +    var keepWindowsRows = function (items) {
 +      var out = [];
@@ -195,7 +128,7 @@ index 14f9bb9..36d77e8 100644
  
    function renderFeatures(panel, target) {
      clear(panel);
-@@ -5139,7 +5161,7 @@
+@@ -5222,7 +5245,7 @@
        host.appendChild(rcRow);
  
        var files = el("div", "cdbx-note cdbx-models-files",
@@ -204,7 +137,7 @@ index 14f9bb9..36d77e8 100644
          "Routing changes (a key, a model, a provider) reach open sessions at once. " +
          "New models show in the picker after the Code tab reloads. Sub-agent types, the default sub-agent " +
          "model, the small/fast model and the system-prompt line are handed to each session as it opens. A " +
-@@ -5462,7 +5484,7 @@
+@@ -5545,7 +5568,7 @@
        var keyStored = !!(existing && existing.keyOk && existing.keySource !== "none");
        var key = field(form, "API key", input("password", "", keyStored ? "stored - type to replace"
            : existing && existing.noKey ? "none needed - type one only if the endpoint wants it" : "API key"),
@@ -213,7 +146,7 @@ index 14f9bb9..36d77e8 100644
        var noKey = field(form, "This endpoint needs no API key", checkbox(!!(existing && existing.noKey)),
          "On for a server that takes requests without a key (Ollama and other local servers): no key is sent and " +
          "none is asked for. A key typed above is still stored and sent.");
-@@ -5988,9 +6010,8 @@
+@@ -6261,9 +6284,8 @@
      var notice = el("div", "cdbx-notice");
      notice.appendChild(el("div", "cdbx-notice-title", "Changes here require a restart of Claude Desktop"));
      notice.appendChild(el("div", "cdbx-notice-body",
@@ -225,7 +158,7 @@ index 14f9bb9..36d77e8 100644
      var restart = restartButton();
      notice.appendChild(restart);
      panel.appendChild(notice);
-@@ -7559,6 +7580,15 @@
+@@ -8094,6 +8116,15 @@
      }
    };
  
@@ -233,7 +166,7 @@ index 14f9bb9..36d77e8 100644
 +  // the Community panel); keep the two lists in step. Search must not offer a
 +  // row the panel hides.
 +  var WINDOWS_SEARCH_FEATURES = /^Win/.test((typeof navigator !== "undefined" && navigator.platform) || "") ? [
-+    "Panel tabs", "Files quick open", "Diff view modes", "Load large sessions in full", "Jira issue tracker",
++    "Files quick open", "Load large sessions in full", "Jira issue tracker",
 +    "Auto-archive delay after a PR merges or closes", "Theme picker", "Developer tools", "Custom models",
 +    "Allow non-Anthropic models"
 +  ] : null;
@@ -241,7 +174,7 @@ index 14f9bb9..36d77e8 100644
    var EXTRA_SEARCH_STATIC = [
      // Community Features - Code
      { kind: "features", title: "Sessions in the sidebar", rowTitle: "Sessions in the sidebar",
-@@ -7836,6 +7866,7 @@
+@@ -8380,6 +8411,7 @@
      for (var j = 0; j < EXTRA_SEARCH_STATIC.length; j++) {
        var item = EXTRA_SEARCH_STATIC[j];
        if (!kinds[item.kind]) continue;
@@ -250,7 +183,7 @@ index 14f9bb9..36d77e8 100644
          kind: item.kind,
          title: item.title,
 diff --git a/js/files_quick_open_main.js b/js/files_quick_open_main.js
-index a724043..d43f9db 100644
+index 99ab86e..22240d6 100644
 --- a/js/files_quick_open_main.js
 +++ b/js/files_quick_open_main.js
 @@ -13,7 +13,7 @@
@@ -425,19 +358,6 @@ index d97fe8d..59b6a13 100644
    var DIR = "cdb-jira-tracker";
    var SCRIPT_SLOT = "/*__CDB_JIRA_SCRIPT__*/";
    var HASH_SLOT = "__CDB_JIRA_SCRIPT_HASH__";
-diff --git a/js/panel_tabs_main.js b/js/panel_tabs_main.js
-index c71a670..69ed0ba 100644
---- a/js/panel_tabs_main.js
-+++ b/js/panel_tabs_main.js
-@@ -12,7 +12,7 @@
-  */
- ;/*__CDB_PANEL_TABS__*/(function () {
-   "use strict";
--  if (typeof process === "undefined" || process.platform !== "linux") return;
-+  if (typeof process === "undefined" || (process.platform !== "linux" && process.platform !== "win32")) return;
-   if (globalThis.__cdbPanelTabsMain) return;
-   globalThis.__cdbPanelTabsMain = true;
- 
 diff --git a/js/theme_picker_page.html b/js/theme_picker_page.html
 index 1057cda..7bd636a 100644
 --- a/js/theme_picker_page.html
@@ -465,7 +385,7 @@ index 7f8b2ec..e944ca0 100644
    globalThis.__cdbTranscriptLimitsMain = true;
  
 diff --git a/patches/Makefile b/patches/Makefile
-index 2e8061c..814eb46 100644
+index d4a3d5e..22c8c62 100644
 --- a/patches/Makefile
 +++ b/patches/Makefile
 @@ -1,9 +1,10 @@
@@ -517,7 +437,7 @@ index 2e8061c..814eb46 100644
  
  # JS snippets shared between patches. Nim embeds them via staticRead,
  # so a change to the .js forces a rebuild of the binary.
-@@ -221,5 +237,11 @@ community/add_feature_jira_tracker: \
+@@ -214,5 +230,11 @@ community/add_feature_jira_tracker: \
    ../js/jira_tracker_web_page.js
  
  
@@ -589,7 +509,7 @@ index 66746b6..d88dbe6 100644
  
    # What C, D, E and G sit in front of; asserted on the patched result too.
 diff --git a/patches/community/add_feature_auto_archive_grace_ion.nim b/patches/community/add_feature_auto_archive_grace_ion.nim
-index 0997a71..a83bf26 100644
+index f789fd2..ee2689a 100644
 --- a/patches/community/add_feature_auto_archive_grace_ion.nim
 +++ b/patches/community/add_feature_auto_archive_grace_ion.nim
 @@ -73,6 +73,10 @@ type Aliases = object
@@ -620,7 +540,78 @@ index 0997a71..a83bf26 100644
 +  #   return G2($,119,B9("aside",{ref:ge,"aria-label":se,tabIndex:-1,className:ve,children:OD(be,Re)}))}
    # Every return is either `return null` or the aside with a two-element
    # children array (the wrapper also guards with Array.isArray at run time).
-   let aside = unique(
+   # Event handler props between tabIndex and className come and go
+diff --git a/patches/community/add_feature_custom_models.nim b/patches/community/add_feature_custom_models.nim
+index 5a17f2f..e4fdb68 100644
+--- a/patches/community/add_feature_custom_models.nim
++++ b/patches/community/add_feature_custom_models.nim
+@@ -526,7 +526,8 @@ proc reAll(s: string, r: Regex2): seq[RegexMatch2] =
+ # H. Hand the Code session manager and upstream's restart function to the
+ # module, once, in the manager's constructor (`...,this.sessionLifecycle=new
+ # X({...this.commonDeps,startSession:(...e)=>this.startSession(...e),teardownSession:...`;
+-# up to v19.39161.7 without commonDeps). The
++# up to v19.39161 `new X({startSession:..,warmSession:...` without commonDeps,
++# which Anthropic's Windows 19.39161.8 still ships; both are accepted). The
+ # restart function is upstream's own: `async function Sg(e,n,r,i){let
+ # {sessionId:a}=r;if(r.query&&(t.ghn.info(`[CCD] Restarting session
+ # ${a}'s Claude Code ...`),await e.stopSession(a,i,{stopsShells:!0})),
+@@ -539,7 +540,7 @@ const HOST_CALL =
+ let restartDefRe =
+   re2"""async function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)\)\{let\{sessionId:([\w$]+)\}=([\w$]+);if\(([\w$]+)\.query&&\([\w$]+\.[\w$]+\.info\(`\[CCD\] Restarting session \$\{([\w$]+)\}'s Claude Code"""
+ let hostSiteRe =
+-  re2"""this\.sessionLifecycle=new [\w$]+\(\{\.\.\.this\.commonDeps,startSession:\(\.\.\.([\w$]+)\)=>this\.startSession\(\.\.\.([\w$]+)\),teardownSession:"""
++  re2"""this\.sessionLifecycle=new [\w$]+\(\{(?:\.\.\.this\.commonDeps,)?startSession:\(\.\.\.([\w$]+)\)=>this\.startSession\(\.\.\.([\w$]+)\),(?:teardownSession|warmSession):"""
+ 
+ proc hostSites(s: string): seq[RegexMatch2] =
+   ## The constructor sites whose arrow forwards its own rest parameter.
+@@ -548,7 +549,7 @@ proc hostSites(s: string): seq[RegexMatch2] =
+       result.add m
+ 
+ let hostEndStateRe =
+-  re2"""\(\(globalThis\.__cdbCustomModels&&globalThis\.__cdbCustomModels\.sessionHost\)\|\|function\(\)\{\}\)\(this,([\w$]+)\),this\.sessionLifecycle=new [\w$]+\(\{\.\.\.this\.commonDeps,startSession:"""
++  re2"""\(\(globalThis\.__cdbCustomModels&&globalThis\.__cdbCustomModels\.sessionHost\)\|\|function\(\)\{\}\)\(this,([\w$]+)\),this\.sessionLifecycle=new [\w$]+\(\{(?:\.\.\.this\.commonDeps,)?startSession:"""
+ const RESTART_BODY_WINDOW = 700
+ 
+ proc restartFns(s: string): seq[tuple[name: string, at: int]] =
+@@ -692,7 +693,9 @@ proc noClassBetween(s: string, a, b: int): bool =
+ # its message with upstream's own after-turn Remote Control step
+ # (`..,g.type!=="result"||g.subtype!=="success"||g.is_error||
+ # g.parent_tool_use_id||uC(g)||i.isRunning||i.query!==e||
+-# this.deps.remoteControlLifecycle().raiseOwedLapseNotice(i)}`), after
++# this.deps.remoteControlLifecycle().raiseOwedLapseNotice(i)}`; up to
++# v19.39161, Windows 19.39161.8 included, the same test spelled
++# `g.type==="result"&&g.subtype==="success"&&!g.is_error&&..`), after
+ # `turnResultHandler().handleResultMessage(o,g)` closed the turn's cycle.
+ # Right before it we add the same test without the success and not-running
+ # parts - a top-level result of the session's own query, not a notice's -
+@@ -703,6 +706,9 @@ const RESULT_CALL =
+   "((globalThis.__cdbCustomModels&&globalThis.__cdbCustomModels.turnResult)||function(){})"
+ let resultCallerRe =
+   re2"""([\w$]+)\.type!=="result"\|\|([\w$]+)\.subtype!=="success"\|\|([\w$]+)\.is_error\|\|([\w$]+)\.parent_tool_use_id\|\|([\w$]+)\(([\w$]+)\)\|\|([\w$]+)\.isRunning\|\|([\w$]+)\.query!==([\w$]+)\|\|this\.deps\.remoteControlLifecycle\(\)\.raiseOwedLapseNotice\(([\w$]+)\)"""
++# The older spelling; the same groups in the same order.
++let resultCallerAndRe =
++  re2"""([\w$]+)\.type==="result"&&([\w$]+)\.subtype==="success"&&!([\w$]+)\.is_error&&!([\w$]+)\.parent_tool_use_id&&!([\w$]+)\(([\w$]+)\)&&!([\w$]+)\.isRunning&&([\w$]+)\.query===([\w$]+)&&this\.deps\.remoteControlLifecycle\(\)\.raiseOwedLapseNotice\(([\w$]+)\)"""
+ let resultEndStateRe =
+   re2"""([\w$]+)\.type==="result"&&!([\w$]+)\.parent_tool_use_id&&!([\w$]+)\(([\w$]+)\)&&([\w$]+)\.query===([\w$]+)&&\(\(globalThis\.__cdbCustomModels&&globalThis\.__cdbCustomModels\.turnResult\)\|\|function\(\)\{\}\)\(([\w$]+)\),"""
+ const RESULT_HANDLER_WINDOW = 8000
+@@ -712,7 +718,7 @@ type ResultCaller = tuple[g, i, e, notice: string, a: int]
+ proc resultCallers(s: string): seq[ResultCaller] =
+   ## The success-only caller with names agreeing, after the result handler
+   ## closed the cycle in the same message's path.
+-  for m in s.findAll(resultCallerRe):
++  for m in s.findAll(resultCallerRe) & s.findAll(resultCallerAndRe):
+     let g = s[m.group(0)]
+     let i = s[m.group(6)]
+     if s[m.group(1)] != g or s[m.group(2)] != g or s[m.group(3)] != g or
+@@ -1107,7 +1113,7 @@ proc apply*(input: string): string =
+     elif result.count("globalThis.__cdbCustomModels.sessionHost)") > 0:
+       echo "  [FAIL] custom models: a sessionHost() call is present but not in the session manager's constructor - re-audit sub-patch H"
+     elif pristine != 1:
+-      echo "  [FAIL] custom models: expected exactly 1 `this.sessionLifecycle=new X({...this.commonDeps,startSession:(...e)=>this.startSession(...e),teardownSession:`, found " &
++      echo "  [FAIL] custom models: expected exactly 1 `this.sessionLifecycle=new X({[...this.commonDeps,]startSession:(...e)=>this.startSession(...e),teardownSession|warmSession:`, found " &
+         $pristine & " - the session manager's constructor moved; re-audit sub-patch H"
+     else:
+       let at = hostSites(result)[0].boundaries.a
 diff --git a/patches/community/add_feature_files_quick_open.nim b/patches/community/add_feature_files_quick_open.nim
 index 6bb1d6c..c0e3bc2 100644
 --- a/patches/community/add_feature_files_quick_open.nim
@@ -657,10 +648,10 @@ index 95305a6..686580a 100644
  let attachDefRe =
    re2"""function ([\w$]+)\(([\w$]+)\)\{return ([\w$]+)\.add\(([\w$]+)\),\(\)=>\{([\w$]+)\.delete\(([\w$]+)\)\}\}"""
 diff --git a/patches/community/add_feature_theme_picker.nim b/patches/community/add_feature_theme_picker.nim
-index bc092dd..4efa4e4 100644
+index d34c1cd..00c7db8 100644
 --- a/patches/community/add_feature_theme_picker.nim
 +++ b/patches/community/add_feature_theme_picker.nim
-@@ -49,7 +49,7 @@ const PICKER_PRELOAD = staticRead("../../js/theme_picker_preload.js")
+@@ -56,7 +56,7 @@ const PICKER_PRELOAD = staticRead("../../js/theme_picker_preload.js")
  
  const PICKER_JS_HEAD =
    """;(function(){
@@ -669,7 +660,7 @@ index bc092dd..4efa4e4 100644
  var _electron=require("electron"),_app=_electron.app,_bw=_electron.BrowserWindow,_ipc=_electron.ipcMain;
  var _path=require("path"),_fs=require("fs");
  var __cdbPk_marker="__cdb_theme_picker";
-@@ -71,7 +71,7 @@ var __cdbPk_win=null;
+@@ -89,7 +89,7 @@ var __cdbPk_win=null;
  // truncates the file.
  var __cdbPk_JSONC="claude-desktop-extra.jsonc",__cdbPk_JSON="claude-desktop-extra.json";
  function __cdbPk_strip(s){return String(s).replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n\r]*/g,function(m,str){return str?str:""}).replace(/,(\s*[}\]])/g,"$1")}
@@ -678,7 +669,7 @@ index bc092dd..4efa4e4 100644
  // Read on every press rather than cached: the settings page writes the file
  // directly, and a chord is rare enough that two stats cost nothing. The .jsonc is
  // the human-owned file and wins, like every other consumer of this config. Absent
-@@ -128,7 +128,7 @@ return;
+@@ -146,7 +146,7 @@ return;
  }
  var a=__cdbPk_assets();
  __cdbPk_win=new _bw({width:920,height:660,minWidth:520,minHeight:420,title:"Themes",backgroundColor:"#0e0e11",autoHideMenuBar:true,webPreferences:{preload:a.preload,contextIsolation:true,nodeIntegration:false,sandbox:true,spellcheck:false,partition:__cdbPk_session()}});
@@ -688,7 +679,7 @@ index bc092dd..4efa4e4 100644
  __cdbPk_win.webContents.on("did-fail-load",function(e,code,desc,url,main){if(main!==false)__cdbPk_log("page load failed "+code+" "+desc)});
  __cdbPk_win.loadFile(a.html).catch(function(){});
 diff --git a/patches/core/add_feature_custom_themes.nim b/patches/core/add_feature_custom_themes.nim
-index 6b2f743..840c6c3 100644
+index 200e08d..0220684 100644
 --- a/patches/core/add_feature_custom_themes.nim
 +++ b/patches/core/add_feature_custom_themes.nim
 @@ -243,7 +243,7 @@ static:
@@ -700,20 +691,20 @@ index 6b2f743..840c6c3 100644
  var _path=require("path"),_fs=require("fs"),_app=require("electron").app,_nt=require("electron").nativeTheme,_BW=require("electron").BrowserWindow;
  // The effective app mode: upstream sets nativeTheme.themeSource from its Appearance setting, so
  // shouldUseDarkColors is the mode the renderer shows (system/light/dark all resolve here).
-@@ -416,7 +416,7 @@ __cdb_migrate();
- // js/extra_settings_main.js: if they disagree, the theme engine and the flag
- // loader disagree about what the very same file says.
- var __cdb_stripJsonc=function(s){var o="",q=false,i=0;while(i<s.length){var c=s[i];if(q){o+=c;if(c==="\\"&&i+1<s.length){o+=s[i+1];i++}else if(c==='"'){q=false}i++;continue}if(c==='"'){q=true;o+=c;i++;continue}if(c==="/"&&s[i+1]==="/"){while(i<s.length&&s[i]!=="\n")i++;continue}if(c==="/"&&s[i+1]==="*"){i+=2;while(i<s.length&&!(s[i]==="*"&&s[i+1]==="/"))i++;i+=2;continue}if(c===","){var j=i+1;while(j<s.length){if(s[j]===" "||s[j]==="\t"||s[j]==="\r"||s[j]==="\n"){j++;continue}if(s[j]==="/"&&s[j+1]==="/"){while(j<s.length&&s[j]!=="\n")j++;continue}if(s[j]==="/"&&s[j+1]==="*"){j+=2;while(j<s.length&&!(s[j]==="*"&&s[j+1]==="/"))j++;j+=2;continue}break}if(s[j]==="}"||s[j]==="]"){i++;continue}}o+=c;i++}return o};
--var __cdb_readRaw=function(p){try{return _fs.readFileSync(p,"utf8")}catch(e){if(e.code!=="ENOENT")__cdb_log("Error reading "+p+": "+e.message);return null}};
-+var __cdb_readRaw=function(p){try{return _fs.readFileSync(p,"utf8").replace(/^\uFEFF/,"")}catch(e){if(e.code!=="ENOENT")__cdb_log("Error reading "+p+": "+e.message);return null}};
+@@ -440,7 +440,7 @@ return " at line "+head.length+" column "+(head[head.length-1].length+1);
+ }
+ // Why the last read failed, "" when it worked or there is no such file.
+ var __cdb_readFailed="";
+-var __cdb_readRaw=function(p){try{return _fs.readFileSync(p,"utf8")}catch(e){if(e.code!=="ENOENT"){__cdb_readFailed=e.message||String(e);__cdb_log("Error reading "+p+": "+__cdb_readFailed)}return null}};
++var __cdb_readRaw=function(p){try{return _fs.readFileSync(p,"utf8").replace(/^\uFEFF/,"")}catch(e){if(e.code!=="ENOENT"){__cdb_readFailed=e.message||String(e);__cdb_log("Error reading "+p+": "+__cdb_readFailed)}return null}};
  var __cdb_parseFailed=false;
- var __cdb_readCfg=function(p){var r=__cdb_readRaw(p);if(r===null)return null;try{return JSON.parse(__cdb_stripJsonc(r))}catch(e){__cdb_parseFailed=true;__cdb_log("Error parsing "+p+": "+e.message);return null}};
+ var __cdb_readCfg=function(p){var r=__cdb_readRaw(p);if(r===null)return null;try{return JSON.parse(__cdb_stripJsonc(r))}catch(e){__cdb_parseFailed=true;__cdb_log("Error parsing "+p+": syntax error"+__cdb_parseWhere(r,e));return null}};
  // One theme per file from themes.d/. A file is either the theme object itself (name =
 diff --git a/patches/core/add_feature_extra_settings.nim b/patches/core/add_feature_extra_settings.nim
-index 466c689..3223ac3 100644
+index a8673a8..720b910 100644
 --- a/patches/core/add_feature_extra_settings.nim
 +++ b/patches/core/add_feature_extra_settings.nim
-@@ -312,6 +312,14 @@ proc apply*(input: string): string =
+@@ -317,6 +317,14 @@ proc apply*(input: string): string =
      elif landed.len > 1:
        echo "  [FAIL] VM probe capture: " & $landed.len & " end-state hits (expected 1)"
        quit(1)
@@ -726,8 +717,8 @@ index 466c689..3223ac3 100644
 +      echo "  [OK] VM probe capture: no QEMU/virtiofsd probe in this bundle (Windows package), nothing to publish"
 +      patchesApplied.inc
      else:
-       # Groups: 0 the cache assigned, 1 the cache the IIFE returns, 2 the memo,
-       # 3 the getter, 4 the cache the getter returns. 0, 1 and 4 must agree.
+       # Groups: 0 the cache assigned, 1 the cache the IIFE returns (older
+       # minifier output only), 2 the memo the outer function returns (older
 diff --git a/patches/core/add_growthbook_overrides.nim b/patches/core/add_growthbook_overrides.nim
 index 360130b..3b63213 100644
 --- a/patches/core/add_growthbook_overrides.nim
@@ -747,7 +738,7 @@ index 360130b..3b63213 100644
        let transformCall = result[setter.group(2)] # "jit(e)"
        let tail = result[setter.group(4)]
 diff --git a/scripts/apply_patches.py b/scripts/apply_patches.py
-index 850694a..00f6b6b 100644
+index 850694a..e50def3 100644
 --- a/scripts/apply_patches.py
 +++ b/scripts/apply_patches.py
 @@ -11,7 +11,11 @@ target location.
@@ -763,7 +754,7 @@ index 850694a..00f6b6b 100644
  
  <app_dir> is the directory that contains app.asar.contents/, i.e. the same
  path that build-patched-tarball.sh uses as "$WORK_DIR/app".
-@@ -35,6 +39,41 @@ PATCH_SUBDIRS = ("linux", "core", "community")
+@@ -35,6 +39,37 @@ PATCH_SUBDIRS = ("linux", "core", "community")
  # remove a patch.
  EXPECTED_PATCH_COUNT = 80
  
@@ -785,16 +776,12 @@ index 850694a..00f6b6b 100644
 +    "add_feature_custom_models",
 +    "add_feature_custom_themes",
 +    "add_feature_dev_tools_toggle",
-+    "add_feature_diff_views",
-+    "add_feature_diff_views_bridge",
 +    "add_feature_extra_settings",
 +    "add_feature_extra_settings_bridge",
 +    "add_feature_files_quick_open",
 +    "add_feature_files_quick_open_bridge",
 +    "add_feature_files_quick_open_worker",
 +    "add_feature_jira_tracker",
-+    "add_feature_panel_tabs",
-+    "add_feature_panel_tabs_bridge",
 +    "add_feature_theme_picker",
 +    "add_feature_transcript_limits",
 +    "add_feature_transcript_limits_worker",
@@ -805,7 +792,7 @@ index 850694a..00f6b6b 100644
  # Byte strings that only ever appear in a bundle one of our builds already
  # patched: every injected identifier starts with `__cdb`, and
  # `__nav_spoof_applied` is the marker of the navigator spoof removed for issue
-@@ -219,12 +258,58 @@ def run_nim_patch(nim_bin: Path, target_file: Path) -> bool:
+@@ -219,12 +254,58 @@ def run_nim_patch(nim_bin: Path, target_file: Path) -> bool:
          return False
  
  
@@ -868,7 +855,7 @@ index 850694a..00f6b6b 100644
  
      if not patches_dir.is_dir():
          print(f"[ERROR] patches_dir not found: {patches_dir}", file=sys.stderr)
-@@ -273,6 +358,9 @@ def main():
+@@ -273,6 +354,9 @@ def main():
          )
          sys.exit(1)
  
@@ -879,7 +866,7 @@ index 850694a..00f6b6b 100644
      nim_jobs_by_target = {}  # real_target -> list[(patch_file, nim_binary)]
  
 diff --git a/scripts/run-feature-tests.sh b/scripts/run-feature-tests.sh
-index a7e5b1e..c5dc7fa 100755
+index ab03da3..3af6f48 100755
 --- a/scripts/run-feature-tests.sh
 +++ b/scripts/run-feature-tests.sh
 @@ -1,5 +1,5 @@
@@ -897,7 +884,7 @@ index a7e5b1e..c5dc7fa 100755
  
  set -uo pipefail
  
-@@ -34,17 +35,25 @@ EXPECTED_TEST_HARNESSES=107
+@@ -34,17 +35,25 @@ EXPECTED_TEST_HARNESSES=108
  CATEGORIES=(community core linux)
  
  usage() {
@@ -926,7 +913,7 @@ index a7e5b1e..c5dc7fa 100755
      echo "[ERROR] node is required to run the feature test harnesses" >&2
      exit 1
 diff --git a/scripts/tests/community/test-auto-archive-grace.mjs b/scripts/tests/community/test-auto-archive-grace.mjs
-index 99037e7..bcd5af7 100644
+index 9b08e61..dad638e 100644
 --- a/scripts/tests/community/test-auto-archive-grace.mjs
 +++ b/scripts/tests/community/test-auto-archive-grace.mjs
 @@ -225,7 +225,7 @@ await test("injected: a null lookup between sweeps keeps the deadline, OPEN clea
@@ -1087,10 +1074,10 @@ index 406b6a1..33c1ce4 100644
  const temp = fs.mkdtempSync(join(os.tmpdir(), "cdb-jira-send-"));
  const repo = join(temp, "repo"), link = join(temp, "repo-link"), plainDir = join(temp, "plain");
 diff --git a/scripts/tests/core/test-extra-settings-dom.mjs b/scripts/tests/core/test-extra-settings-dom.mjs
-index da51417..f64d38f 100644
+index f908aaa..969d973 100644
 --- a/scripts/tests/core/test-extra-settings-dom.mjs
 +++ b/scripts/tests/core/test-extra-settings-dom.mjs
-@@ -4470,11 +4470,33 @@ async function run() {
+@@ -5030,11 +5030,33 @@ async function run() {
    const box = navbox();
  
    // --- the Windows build: the page runs with navigator.platform "Win32" and
@@ -1128,7 +1115,7 @@ index da51417..f64d38f 100644
      window.__cmConfig = { ok: true, enabled: true, configured: true, lockedByJsonc: false, source: "default",
        surfaces: ["ccd", "code"], models: 1, webSearch: "", webSearchLocked: false,
        smallFastModel: "", smallFastModelLocked: false, searchConflict: "", subagentModel: "", subagentModelLocked: false,
-@@ -4490,8 +4512,8 @@ async function run() {
+@@ -5050,8 +5072,8 @@ async function run() {
          keySource: "stored", preset: "opencode-go", sessionHeader: "x-opencode-session", effort: ["low", "max"], context: "1m",
          models: [{ id: "glm-5.3", alias: "claude-glm-5.3", listedAs: ["claude-glm-5.3[1m]"], name: "GLM-5.3",
            description: "", vision: false, thinking: true, context: "1m", effort: ["low", "max"], effortDefault: "max", badge: "", agent: false }] }] };
@@ -1139,7 +1126,7 @@ index da51417..f64d38f 100644
        const winPanel = document.querySelector(".cdbx-panel");
        const winCard = winPanel && winPanel.querySelector(".cdbx-models-card");
        ok(!!winCard && /session header x-opencode-session/.test(winCard.querySelector(".cdbx-state").textContent),
-@@ -4532,12 +4554,18 @@ async function run() {
+@@ -5092,12 +5114,18 @@ async function run() {
          pop.appendChild(lb);
          document.body.appendChild(pop);
  
