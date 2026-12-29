@@ -34,7 +34,7 @@ index 5739c4d..a3449ac 100644
    var _electron = require("electron");
    var _URL = require("url").URL;
 diff --git a/js/extra_settings_main.js b/js/extra_settings_main.js
-index 581197e..254c199 100644
+index cb579e3..5a1cb12 100644
 --- a/js/extra_settings_main.js
 +++ b/js/extra_settings_main.js
 @@ -556,7 +556,7 @@
@@ -65,7 +65,7 @@ index 581197e..254c199 100644
          __cdbEx_handlers[ch] = function () { return { ok: false, error: "the Auto-fix ready-to-merge wake is Linux only" }; };
        } else if (ch.indexOf("cdb-session-start:") === 0) {
 diff --git a/js/extra_settings_page.js b/js/extra_settings_page.js
-index 8012629..a6bb3b6 100644
+index b1d5ad8..6db61c4 100644
 --- a/js/extra_settings_page.js
 +++ b/js/extra_settings_page.js
 @@ -626,12 +626,13 @@
@@ -137,7 +137,7 @@ index 8012629..a6bb3b6 100644
          "Routing changes (a key, a model, a provider) reach open sessions at once. " +
          "New models show in the picker after the Code tab reloads. Sub-agent types, the default sub-agent " +
          "model, the small/fast model and the system-prompt line are handed to each session as it opens. A " +
-@@ -5545,7 +5568,7 @@
+@@ -5553,7 +5576,7 @@
        var keyStored = !!(existing && existing.keyOk && existing.keySource !== "none");
        var key = field(form, "API key", input("password", "", keyStored ? "stored - type to replace"
            : existing && existing.noKey ? "none needed - type one only if the endpoint wants it" : "API key"),
@@ -146,7 +146,7 @@ index 8012629..a6bb3b6 100644
        var noKey = field(form, "This endpoint needs no API key", checkbox(!!(existing && existing.noKey)),
          "On for a server that takes requests without a key (Ollama and other local servers): no key is sent and " +
          "none is asked for. A key typed above is still stored and sent.");
-@@ -6261,9 +6284,8 @@
+@@ -6278,9 +6301,8 @@
      var notice = el("div", "cdbx-notice");
      notice.appendChild(el("div", "cdbx-notice-title", "Changes here require a restart of Claude Desktop"));
      notice.appendChild(el("div", "cdbx-notice-body",
@@ -158,7 +158,7 @@ index 8012629..a6bb3b6 100644
      var restart = restartButton();
      notice.appendChild(restart);
      panel.appendChild(notice);
-@@ -8094,6 +8116,15 @@
+@@ -8111,6 +8133,15 @@
      }
    };
  
@@ -174,7 +174,7 @@ index 8012629..a6bb3b6 100644
    var EXTRA_SEARCH_STATIC = [
      // Community Features - Code
      { kind: "features", title: "Sessions in the sidebar", rowTitle: "Sessions in the sidebar",
-@@ -8380,6 +8411,7 @@
+@@ -8397,6 +8428,7 @@
      for (var j = 0; j < EXTRA_SEARCH_STATIC.length; j++) {
        var item = EXTRA_SEARCH_STATIC[j];
        if (!kinds[item.kind]) continue;
@@ -1074,10 +1074,10 @@ index 406b6a1..33c1ce4 100644
  const temp = fs.mkdtempSync(join(os.tmpdir(), "cdb-jira-send-"));
  const repo = join(temp, "repo"), link = join(temp, "repo-link"), plainDir = join(temp, "plain");
 diff --git a/scripts/tests/core/test-extra-settings-dom.mjs b/scripts/tests/core/test-extra-settings-dom.mjs
-index f908aaa..969d973 100644
+index 41e5051..be07021 100644
 --- a/scripts/tests/core/test-extra-settings-dom.mjs
 +++ b/scripts/tests/core/test-extra-settings-dom.mjs
-@@ -5030,11 +5030,33 @@ async function run() {
+@@ -5085,11 +5085,33 @@ async function run() {
    const box = navbox();
  
    // --- the Windows build: the page runs with navigator.platform "Win32" and
@@ -1115,7 +1115,7 @@ index f908aaa..969d973 100644
      window.__cmConfig = { ok: true, enabled: true, configured: true, lockedByJsonc: false, source: "default",
        surfaces: ["ccd", "code"], models: 1, webSearch: "", webSearchLocked: false,
        smallFastModel: "", smallFastModelLocked: false, searchConflict: "", subagentModel: "", subagentModelLocked: false,
-@@ -5050,8 +5072,8 @@ async function run() {
+@@ -5105,8 +5127,8 @@ async function run() {
          keySource: "stored", preset: "opencode-go", sessionHeader: "x-opencode-session", effort: ["low", "max"], context: "1m",
          models: [{ id: "glm-5.3", alias: "claude-glm-5.3", listedAs: ["claude-glm-5.3[1m]"], name: "GLM-5.3",
            description: "", vision: false, thinking: true, context: "1m", effort: ["low", "max"], effortDefault: "max", badge: "", agent: false }] }] };
@@ -1126,7 +1126,7 @@ index f908aaa..969d973 100644
        const winPanel = document.querySelector(".cdbx-panel");
        const winCard = winPanel && winPanel.querySelector(".cdbx-models-card");
        ok(!!winCard && /session header x-opencode-session/.test(winCard.querySelector(".cdbx-state").textContent),
-@@ -5092,12 +5114,18 @@ async function run() {
+@@ -5147,12 +5169,18 @@ async function run() {
          pop.appendChild(lb);
          document.body.appendChild(pop);
  

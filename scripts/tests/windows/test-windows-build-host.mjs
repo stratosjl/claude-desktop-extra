@@ -5,7 +5,7 @@
  *   - scripts/windows/prepare-sources.sh: the overlay applies to a fresh copy,
  *     the copy holds git's normalized bytes (no CRLF from a core.autocrlf=true
  *     checkout, a blob committed with CRLF kept as committed), and
- *     `git -C DEST diff` gives the overlay back byte for byte;
+ *     `git -C DEST diff` gives the overlay's changes back byte for byte;
  *   - scripts/windows/zip_tree.py, the stand-in for `zip -qr -X [-n EXT]` when
  *     there is no zip binary: the archive holds the tree with zip's names,
  *     stores the -n suffix, deflates the rest, and the helper fails closed;
@@ -58,7 +58,12 @@ try {
     } else console.log("  (prepared copy: checking it in place; run from the repo to prepare a fresh one)");
     const overlay = readFileSync(join(WIN, "upstream-overlay.patch"));
     const diff = run("git", ["-C", dest, "diff"], { encoding: "buffer", maxBuffer: 64 << 20 });
-    ok(diff.status === 0 && Buffer.compare(diff.stdout, overlay) === 0, "prepare-sources: `git -C DEST diff` is the overlay, byte for byte");
+    // Every added, removed and header line. Not the blob ids, hunk positions and
+    // context: an upstream commit elsewhere in an overlaid file moves those while
+    // the overlay still applies (git apply matches the context exactly), and
+    // would stop the scheduled build for nothing.
+    const changes = (patch) => patch.toString("latin1").split("\n").filter((l) => !/^(?:index [0-9a-f]+\.\.|@@ | |$)/.test(l)).join("\n");
+    ok(diff.status === 0 && changes(overlay).length > 0 && changes(diff.stdout) === changes(overlay), "prepare-sources: `git -C DEST diff` makes the overlay's changes, byte for byte");
     // Files the overlay leaves alone hold their committed bytes; none of the
     // checked text files has CRLF line ends (Install.cmd is committed with them).
     for (const f of ["patches/Makefile", "scripts/apply_patches.py", "scripts/run-feature-tests.sh", "scripts/windows/build-windows.sh",
