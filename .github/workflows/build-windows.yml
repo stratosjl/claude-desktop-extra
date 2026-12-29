@@ -157,6 +157,22 @@ jobs:
           name: windows-${{ matrix.arch }}
           path: dist
 
+      - uses: actions/checkout@v7
+        with:
+          # The commit the package was built from: on a scheduled run the
+          # triggering commit is the one before the sync.
+          ref: ${{ needs.build.outputs.sha }}
+          path: repo
+          sparse-checkout: |
+            packaging/windows
+            scripts/tests/windows
+
+      # Skipped on the Linux build job: it needs Windows PowerShell and
+      # Windows' locking of running programs.
+      - name: Installer test (files in use)
+        shell: pwsh
+        run: node repo/scripts/tests/windows/test-windows-installer.mjs
+
       - name: Install and boot a test profile
         shell: pwsh
         run: |
