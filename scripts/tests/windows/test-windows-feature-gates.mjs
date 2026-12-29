@@ -50,9 +50,7 @@ function run(file, platform) {
 
 const MODULES = [
   ["files_quick_open_main.js", "__cdbFilesQuickOpenMain"],
-  ["panel_tabs_main.js", "__cdbPanelTabsMain"],
   ["transcript_limits_main.js", "__cdbTranscriptLimitsMain"],
-  ["diff_views_main.js", "__cdbDiffViewsMain"],
   ["custom_models_main.js", "__cdbCustomModels"],
   ["dev_tools_toggle_main.js", "__cdbDevToolsToggle"],
   ["jira_tracker_main.js", "__cdbJiraTrackerMain"],
