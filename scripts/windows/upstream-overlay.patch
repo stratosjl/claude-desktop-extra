@@ -906,7 +906,7 @@ index ab03da3..3af6f48 100755
 +# lines so that upstream adding a harness does not break this overlay.
 +if [ "$ENFORCE_COUNT" = true ]; then
 +    CATEGORIES+=(windows)
-+    EXPECTED_TEST_HARNESSES=$((EXPECTED_TEST_HARNESSES + 7))
++    EXPECTED_TEST_HARNESSES=$((EXPECTED_TEST_HARNESSES + 8))
 +fi
 +
  if ! command -v node >/dev/null 2>&1; then
