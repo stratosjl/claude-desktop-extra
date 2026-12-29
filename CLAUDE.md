@@ -2,7 +2,7 @@
 
 @AGENTS.md
 
-AGENTS.md is upstream's (patrickjaja/claude-desktop-extra) and is kept byte-identical to it. This file adds what is specific to this fork: an experimental **Windows 11 build** with multiple profiles and the core and community extras (all but the Linux window handling and the Quick Entry socket). User guide and build details: [docs/windows.md](docs/windows.md).
+AGENTS.md is upstream's (patrickjaja/claude-desktop-extra) and is kept byte-identical to it. This file adds what is specific to this fork: an experimental **Windows 11 build** with multiple profiles and the core and community extras (all but the Linux window handling and the Quick Entry socket). User guide and build details: [docs/windows.md](docs/windows.md). Decisions so far, current state and what to do when the build breaks: [docs/windows-handover.md](docs/windows-handover.md); add to it when the owner decides something.
 
 ## Rule: one open Claude thread for this project
 
