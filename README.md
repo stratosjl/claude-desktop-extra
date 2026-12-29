@@ -22,9 +22,10 @@ Everything else - Chat, Cowork, Claude Code, Browser Tools, 3P inference - is An
 | Debian / Ubuntu | `curl -fsSL https://patrickjaja.github.io/claude-desktop-extra/install.sh \| sudo bash && sudo apt install claude-desktop-extra` |
 | Fedora / RHEL | `curl -fsSL https://patrickjaja.github.io/claude-desktop-extra/install-rpm.sh \| sudo bash && sudo dnf install claude-desktop-extra` |
 | NixOS / Nix | `nix run github:patrickjaja/claude-desktop-extra` |
+| Gentoo (community-maintained) | `emerge --ask app-misc/claude-desktop-extra` from the [hossie overlay](https://github.com/daugustin/gentoo-overlay) ([setup](#gentoo-community-overlay)) |
 | Any distro | [AppImage from the latest release](https://github.com/patrickjaja/claude-desktop-extra/releases/latest) |
 
-x86_64 and aarch64 are supported everywhere except Nix (x86_64 only). **Cowork** has two backends: cloud Cowork needs no KVM (for desktop tools this computer needs a TPM device key), and the optional local Cowork VM needs QEMU/KVM. See [Cowork setup](#cowork-setup-needs-devkvm). Details per distro:
+x86_64 and aarch64 are supported everywhere except Nix and the Gentoo overlay (x86_64 only). **Cowork** has two backends: cloud Cowork needs no KVM (for desktop tools this computer needs a TPM device key), and the optional local Cowork VM needs QEMU/KVM. See [Cowork setup](#cowork-setup-needs-devkvm). Details per distro:
 
 <a name="arch-linux--manjaro-pacman-repository"></a>
 <a id="install-pacman"></a>
@@ -96,7 +97,7 @@ sudo apt install claude-desktop-extra
 
 It replaces Anthropic's own `claude-desktop` package if installed (same files). The local Cowork VM tools come in as `Recommends`; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_20.3155.2-1_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_20.3155.2-3_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
 </details>
 
 <a name="fedora--rhel-dnf-repository"></a>
@@ -111,7 +112,7 @@ sudo dnf install claude-desktop-extra
 
 The local Cowork VM tools come in as weak deps; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-20.3155.2-1.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-20.3155.2-3.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
 </details>
 
 <a name="nixos--nix"></a>
@@ -126,6 +127,31 @@ Local Cowork VM tools (`qemu`, `virtiofsd`, OVMF) are baked into the closure (`.
 A background display for Claude: `programs.claude-desktop-extra.backgroundDisplay = { enable = true; user = "<you>"; };` runs a headless sway as a user service (started at boot), with a browser for Claude in Chrome, a TPM-sealed keyring and optional wayvnc; Computer Use can target it too. See [NixOS background display](docs/nixos-background-display.md).
 </details>
 
+<a name="gentoo-community-overlay"></a>
+<a id="install-gentoo"></a>
+<details>
+<summary><b>Gentoo (community-maintained overlay)</b></summary>
+
+The [`app-misc/claude-desktop-extra`](https://github.com/daugustin/gentoo-overlay/tree/master/app-misc/claude-desktop-extra) ebuild lives in the [hossie overlay](https://github.com/daugustin/gentoo-overlay), which is in the official Gentoo overlay list. It repackages this project's release tarball (no compiling). It is maintained by [@daugustin](https://github.com/daugustin), not by this project, so new releases can arrive there a little later; report ebuild problems [in the overlay](https://github.com/daugustin/gentoo-overlay/issues). x86_64 only.
+
+As root:
+
+```bash
+emerge --ask --noreplace app-eselect/eselect-repository dev-vcs/git
+eselect repository enable hossie
+emaint sync -r hossie
+
+# testing keyword and Anthropic's license
+mkdir -p /etc/portage/package.accept_keywords /etc/portage/package.license
+echo "app-misc/claude-desktop-extra ~amd64" >> /etc/portage/package.accept_keywords/claude-desktop-extra
+echo "app-misc/claude-desktop-extra Anthropic-TOS" >> /etc/portage/package.license/claude-desktop-extra
+
+emerge --ask app-misc/claude-desktop-extra
+```
+
+Updates arrive with your regular `emerge --sync` and world update. The `cowork` USE flag (off by default) pulls in QEMU and virtiofsd for the local Cowork VM; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
+</details>
+
 <a name="appimage-any-distro"></a>
 <a id="install-appimage"></a>
 <details>
@@ -134,7 +160,7 @@ A background display for Claude: `programs.claude-desktop-extra.backgroundDispla
 Works on standard and immutable distros (Bazzite, Silverblue/Kinoite, SteamOS, Universal Blue). The `claude://` handler for sign-in registers itself on first launch.
 
 ```bash
-wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-20.3155.2-1-x86_64.AppImage
+wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-20.3155.2-3-x86_64.AppImage
 chmod +x Claude_Desktop-*-x86_64.AppImage && ./Claude_Desktop-*-x86_64.AppImage
 ```
 
@@ -305,7 +331,7 @@ When another app has taken Escape, give **Cancel Quick write** a key of your own
 
 Run on Bedrock, Vertex AI, Azure AI Foundry or any Anthropic-compatible gateway, without a claude.ai login. Configure it in Settings → Extra → Deployment, or fleet-wide via `/etc/claude-desktop/managed-settings.json`. Linux guide: [docs/third-party-inference.md](docs/third-party-inference.md).
 
-**Non-Anthropic models through your gateway:** upstream silently drops gateway model IDs that do not look Anthropic (DeepSeek, Qwen, GLM, Kimi, gpt-oss, ...) from the model list and falls back to the default model. Turn on Settings → Extra → Community Features → **Allow non-Anthropic models** (opt-in, 3P mode, restart) to keep them in the model list, the picker and running sessions; HIPAA and admin model allowlists still apply. Recipe with an EU gateway: [docs/cookbook/opper-gateway.md](docs/cookbook/opper-gateway.md), more recipes in [docs/cookbook/](docs/cookbook/). A local server such as Ollama works as the gateway too, which puts a local model into Chat, Cowork and Code: [docs/cookbook/ollama.md](docs/cookbook/ollama.md#chat-cowork-and-code-on-ollama-3p-mode).
+**Non-Anthropic models through your gateway:** upstream silently drops gateway model IDs that do not look Anthropic (DeepSeek, Qwen, GLM, Kimi, gpt-oss, ...) from the model list and falls back to the default model. Turn on Settings → Extra → Community Features → **Allow non-Anthropic models** (opt-in, 3P mode, restart) to keep them in the model list, the picker and running sessions; HIPAA and admin model allowlists still apply. Recipes for single gateways: [docs/cookbook/](docs/cookbook/). A local server such as Ollama works as the gateway too, which puts a local model into Chat, Cowork and Code: [docs/cookbook/ollama.md](docs/cookbook/ollama.md#chat-cowork-and-code-on-ollama-3p-mode).
 
 ## Custom Models
 
