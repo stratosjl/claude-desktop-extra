@@ -149,7 +149,7 @@ This fork follows [patrickjaja/claude-desktop-extra](https://github.com/patrickj
 
   A failed check publishes nothing. The failure is reported in an issue (when Issues are enabled on the repo, otherwise in the run summary; GitHub also emails failed scheduled runs), with a ready-to-paste prompt for fixing it with Claude. While that issue is open, every run retries the build, so a fix merged to master ships on the next run, and a failure that persists comments on the issue at most once a day. A successful run closes the issue.
 
-  The upstream **Version Check** workflow is for the Linux packages, which this fork does not publish; it is disabled in the Actions tab (a repository setting, so the sync does not turn it back on). New Windows versions are found by Upstream Sync.
+  The upstream **Version Check** and **Weekly install test** workflows are for the Linux packages, which this fork does not publish; they are disabled in the Actions tab (a repository setting, so the sync does not turn them back on). New Windows versions are found by Upstream Sync.
 - **Workflow files:** syncing upstream commits that change `.github/workflows/` needs a token with the workflow permission. Add a fine-grained personal access token as the `SYNC_TOKEN` repository secret (this repository only; Contents and Workflows: read and write).
 - **Changing the overlay:**
   1. run `scripts/windows/prepare-sources.sh /tmp/src`;
