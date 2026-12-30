@@ -392,8 +392,8 @@ try{_app.whenReady().then(function(){setTimeout(__cdb_logFlush,0)},function(){})
 function __cdb_log(m){__cdb_logLine("[CustomThemes] "+m)}
 // One-time rename migration (claude-desktop-bin -> claude-desktop-extra): copy
 // each legacy file to its new name, pairwise (.json stays machine-written, .jsonc
-// stays human-owned - crossing them would flip who owns which keys). Copies, not
-// moves: the old files stay behind as backups. This is the SINGLE implementation;
+// stays human-owned - crossing them would flip who owns which keys). Copies (with
+// the file's permission bits), not moves: the old files stay behind as backups. This is the SINGLE implementation;
 // the growthbook-overrides and extra-settings patches call it lazily through
 // globalThis.__cdbCfgMigrate. It lives here because this IIFE is the earliest
 // config consumer (top-level __cdb_loadCfg below runs at bundle load).
@@ -404,8 +404,14 @@ for(i=0;i<pairs.length;i++){
 try{
 var oldP=_path.join(ud,pairs[i][0]),newP=_path.join(ud,pairs[i][1]);
 if(_fs.existsSync(newP)||!_fs.existsSync(oldP))continue;
+var why="";
+// A linked file (dotfiles) stays linked. Same directory, so the link's text is valid as it is.
+if(_fs.lstatSync(oldP).isSymbolicLink()&&_fs.statSync(oldP).isFile()){
+try{_fs.symlinkSync(_fs.readlinkSync(oldP),newP);
+__cdb_log("migrated "+pairs[i][0]+" -> "+pairs[i][1]+" (a link to the same file)");
+continue}catch(e){if(e.code==="EEXIST")throw e;why="; copied, because no link could be made: "+(e.code||e.message)}}
 _fs.copyFileSync(oldP,newP,_fs.constants.COPYFILE_EXCL);
-__cdb_log("migrated "+pairs[i][0]+" -> "+pairs[i][1]+" (old file left in place as backup)");
+__cdb_log("migrated "+pairs[i][0]+" -> "+pairs[i][1]+" (old file left in place as backup"+why+")");
 }catch(e){if(!e||e.code!=="EEXIST")__cdb_log("config migration failed for "+pairs[i][0]+": "+(e&&e.message))}
 }
 }catch(e){}
@@ -830,9 +836,38 @@ return -1;
 // Our own writes must not bounce through the file watcher: stamp a window the
 // watcher ignores (reload's no-op detection is the second line of defense).
 var __cdb_selfWriteUntil=0;
+// The file to write for p: a symlinked config (dotfiles, a Nix store) is written
+// through and stays a link. Throws when that target cannot be written.
+// realpathSync.native resolves as the kernel does, "dir-link/.." included.
+function __cdb_writeTarget(p){
+var st,real,to;
+try{st=_fs.lstatSync(p)}catch(e){if(e.code==="ENOENT")return p;throw e}
+if(!st.isSymbolicLink())return p;
+try{real=_fs.realpathSync.native(p)}catch(e){
+if(e.code!=="ENOENT")throw e;
+// Dangling: joined without normalising, and the parent must resolve.
+to=_fs.readlinkSync(p);
+if(!_path.isAbsolute(to))to=_path.dirname(p)+"/"+to;
+return __cdb_writeTarget(_fs.realpathSync.native(_path.dirname(to))+"/"+_path.basename(to))}
+_fs.accessSync(real,_fs.constants.W_OK);
+return real;
+}
+// Atomic, keeping the file's permission bits: a private file stays private.
 function __cdb_writeFile(p,txt){
-try{__cdb_selfWriteUntil=Date.now()+1500;var tmp=p+".cdb-tmp";_fs.writeFileSync(tmp,txt,"utf8");_fs.renameSync(tmp,p);return {ok:true,path:p}}
-catch(e){return {ok:false,error:"could not write "+p+": "+e.message}}
+var tmp="";
+try{__cdb_selfWriteUntil=Date.now()+1500;
+var real=__cdb_writeTarget(p),mode=null;
+try{mode=_fs.statSync(real).mode&511}catch(e){if(e.code!=="ENOENT")mode=384}
+// A .cdb-bak of an earlier version can be wider than the file: narrow it.
+if(mode!==null)[p,real].forEach(function(f){try{var has=_fs.statSync(f+".cdb-bak").mode&511;if(has&~mode)_fs.chmodSync(f+".cdb-bak",has&mode)}catch(e){}});
+tmp=real+".cdb-tmp";
+// A leftover keeps its mode and may be a link: always a new file.
+try{_fs.unlinkSync(tmp)}catch(e){}
+_fs.writeFileSync(tmp,txt,{encoding:"utf8",flag:"wx",mode:mode===null?438:384});
+if(mode!==null)_fs.chmodSync(tmp,mode);
+_fs.renameSync(tmp,real);
+return {ok:true,path:p}}
+catch(e){if(tmp){try{_fs.unlinkSync(tmp)}catch(_e){}}return {ok:false,error:"could not write "+p+": "+e.message}}
 }
 function __cdb_template(val){
 return ["// claude-desktop-extra.jsonc - local Claude Desktop config. Comments are allowed;",

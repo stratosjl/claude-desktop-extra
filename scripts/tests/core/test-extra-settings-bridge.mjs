@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { checkStripper, stripperIn } from "../lib/settings-writer.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 let pass = 0, fail = 0;
@@ -55,6 +56,23 @@ ok(calls.map(c => c[0]).join(" ") === "cdb-code-instructions:read cdb-code-instr
    "Code session instructions editor uses fixed channels");
 ok(calls[1][1] === "Answer in Portuguese." && calls[2][1] === null && calls[3][1].length === 500001,
    "bridge forwards text only, capped one past the hard ceiling so the main side refuses it");
+
+// --- the chat features (issue #351) ---------------------------------------------
+{
+  calls.length = 0;
+  api.autoReadRead(); api.autoReadSet(true); api.autoReadSet("yes"); api.chatExportRead(); api.chatExportSet(true); api.chatExportSet(1);
+  api.prefsPresetsRead(); api.prefsPresetsSet(true); api.prefsPresetsSet({}); api.prefsPresetsDelete("A", "a"); api.prefsPresetsDelete(["A"]);
+  ok(JSON.stringify(calls) === JSON.stringify([["cdb-auto-read:read"], ["cdb-auto-read:set", true], ["cdb-auto-read:set", false], ["cdb-chat-export:read"], ["cdb-chat-export:set", true], ["cdb-chat-export:set", false],
+    ["cdb-prefs-presets:read"], ["cdb-prefs-presets:set", true], ["cdb-prefs-presets:set", false], ["cdb-prefs-presets:delete", "A", "a"], ["cdb-prefs-presets:delete", "", null]]),
+    "chat switches and preset deletion: fixed channels, only booleans and names");
+  calls.length = 0;
+  api.prefsPresetsSave({ was: "A", wasText: "a", name: "B", text: "c\n\u00fc", enabled: true, __x: 1 });
+  api.prefsPresetsSave({ name: 1, text: ["x"] }); api.prefsPresetsSave(null);
+  api.prefsPresetsSave({ was: "", name: "n".repeat(9000), text: "t".repeat(90000) });
+  ok(JSON.stringify(calls[0]) === JSON.stringify(["cdb-prefs-presets:save", { was: "A", wasText: "a", name: "B", text: "c\n\u00fc" }]), "a preset: old name, the text shown for it, name and text arrive, nothing else");
+  ok([calls[1], calls[2]].every((c) => JSON.stringify(c[1]) === '{"was":null,"wasText":null,"name":null,"text":null}'), "no text: null, for main to refuse");
+  ok(calls[3][1].name.length === 400 && calls[3][1].text.length === 65537, "longer than any limit: cut one past it, so main refuses it");
+}
 
 // --- custom models: every field the panel sends must reach the channel ---------
 {
@@ -149,6 +167,16 @@ ok(calls[1][1] === "Answer in Portuguese." && calls[2][1] === null && calls[3][1
      "KVM access, icon and open-settings hit their fixed channels with no argument: " + JSON.stringify(calls));
 }
 {
+  // "Set up" on Cowork (Linux): no part, no verb, no confirmation from the page.
+  // Main finds out what is missing and asks; a call that carries anything stops here.
+  calls.length = 0;
+  api.cuStatusSetup();
+  ok(JSON.stringify(calls) === '[["cdb-cu-status:setup"]]', "Set up hits its fixed channel with no argument: " + JSON.stringify(calls));
+  calls.length = 0;
+  const refused = await Promise.all([api.cuStatusSetup(["tpm"]), api.cuStatusSetup("tpm", "kvm"), api.cuStatusSetup({ confirmed: true }), api.cuStatusSetup(undefined)]);
+  ok(calls.length === 0 && refused.every((r) => r.ok === false && r.code === "bad-call"), "and refuses a call that brings one: " + JSON.stringify(refused[0]));
+}
+{
   calls.length = 0;
   api.themesBackdrop(); api.themesBackdrops(); api.themesSetBackdrop("honu-lagoon"); api.themesSetBackdrop(null);
   ok(JSON.stringify(calls) === '[["cdb-themes:backdrop"],["cdb-themes:backdrops"],["cdb-themes:set-backdrop","honu-lagoon"],["cdb-themes:set-backdrop",""]]',
@@ -178,6 +206,14 @@ ok(JSON.stringify(calls) === JSON.stringify([["cdb-system-info:read"], ["cdb-sys
   ["cdb-system-info:unit-read"], ["cdb-system-info:unit-set", "F"], ["cdb-system-info:unit-set", "C"],
   ["cdb-system-info:sample", ""], ["cdb-system-info:sample", "x".repeat(4097)]]),
    "System info uses fixed channels; unit is F or C; the folder is a string cut past the main side's limit");
+calls.length = 0;
+{
+  const view = { position: "inline", mode: "selected", items: [{ id: "latest:opus" }] };
+  api.modelFavoritesRead(); api.modelFavoritesSet("yes"); api.modelFavoritesSet(true); api.modelFavoritesViewSet(view);
+  ok(JSON.stringify(calls) === JSON.stringify([["cdb-model-favorites:read"], ["cdb-model-favorites:set", false],
+    ["cdb-model-favorites:set", true], ["cdb-model-favorites:view-set", view]]),
+     "Model favorites use fixed channels and a boolean switch; the view goes to the main side, which checks it");
+}
 calls.length = 0;
 api.githubAlertIconsRead(); api.githubAlertIconsSet("yes"); api.githubAlertIconsSet(true);
 ok(JSON.stringify(calls) === '[["cdb-alert-icons:read"],["cdb-alert-icons:set",false],["cdb-alert-icons:set",true]]',
@@ -222,6 +258,21 @@ ok(JSON.stringify(calls) === '[["cdb-jira:sidebar-read"],["cdb-jira:sidebar-set"
   ok(JSON.stringify(calls[1]) === '["cdb-deploy:ollama"]', "deployOllama hits its fixed channel with NO argument, whatever the page passes: " + JSON.stringify(calls[1]));
   ok(d.ollama && d.ollama.version === "0.40.22" && d.ollama.models[0].context === 4096, "and its answer reaches the page whole");
   delete replies["cdb-cm:provider-test"]; delete replies["cdb-deploy:ollama"];
+}
+{
+  // Page reset: a known page and the preview's token, nothing else, reach main.
+  calls.length = 0;
+  const T = "0123456789abcdef0123456789abcdef";
+  for (const k of ["themes", "features", "cu", "models", "shortcuts", "flags", "all"]) api.resetPreview(k, { confirmed: true });
+  ok(JSON.stringify(calls) === JSON.stringify(["themes", "features", "cu", "models", "shortcuts", "flags", "all"].map((k) => ["cdb-extra:reset-preview", k])),
+     "resetPreview forwards a known page only: " + JSON.stringify(calls));
+  calls.length = 0;
+  api.resetApply("all", T, { confirmed: true }, true);
+  ok(JSON.stringify(calls) === JSON.stringify([["cdb-extra:reset", "all", T]]), "resetApply forwards page and token, any further argument is dropped: " + JSON.stringify(calls));
+  calls.length = 0;
+  const bad = await Promise.all([api.resetPreview("deploy"), api.resetPreview("cowork"), api.resetPreview("__proto__"), api.resetPreview(["all"]), api.resetPreview(),
+    api.resetApply("deploy", T), api.resetApply("all"), api.resetApply("all", T + "0"), api.resetApply("all", T.toUpperCase()), api.resetApply("all", [T]), api.resetApply("all", T + "\n")]);
+  ok(calls.length === 0 && bad.every((r) => r.ok === false && !!r.error), "an unknown page or a malformed token is refused in the bridge: " + JSON.stringify(calls));
 }
 ok(typeof api.invoke !== "function" && typeof api.send !== "function", "no generic passthrough to arbitrary channels");
 
@@ -412,7 +463,7 @@ ok(JSON.stringify(calls) === '[["cdb-cu-wlr:read"],["cdb-cu-wlr:set",false],["cd
   const handlers = {};
   const electron = { app: { getPath: () => base, on: () => {}, once: () => {} }, ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } } };
   const msb = { require: (m) => (m === "electron" ? electron : nodeRequire(m)),
-    process: { platform: "linux", env: {}, pid: process.pid }, console: { log() {}, warn() {}, error() {} }, setTimeout, clearTimeout, Buffer, URL };
+    process: { platform: "linux", env: {}, pid: process.pid, uptime: () => process.uptime() }, console: { log() {}, warn() {}, error() {} }, setTimeout, clearTimeout, Buffer, URL };
   msb.globalThis = msb;
   msb.__cdbDiag = () => {};
   const mctx = vm.createContext(msb);
@@ -457,13 +508,13 @@ ok(JSON.stringify(calls) === '[["cdb-cu-wlr:read"],["cdb-cu-wlr:set",false],["cd
   rmSync(base, { recursive: true, force: true });
 }
 
-// --- the downstream Windows build refuses both channels (#400) -------------------
+// --- the downstream Windows build refuses these channels (#400, #421) -------------------
 {
   const nodeRequire = createRequire(import.meta.url);
   const handlers = {};
   const profile = mkdtempSync(join(tmpdir(), "cdb-wlr-win-"));
   const electron = { app: { getPath: () => profile, on: () => {}, once: () => {} }, ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } } };
-  const sb = { require: (m) => (m === "electron" ? electron : nodeRequire(m)), process: { platform: "win32", env: {}, pid: process.pid },
+  const sb = { require: (m) => (m === "electron" ? electron : nodeRequire(m)), process: { platform: "win32", env: {}, pid: process.pid, uptime: () => process.uptime() },
     console: { log() {}, warn() {}, error() {} }, setTimeout, clearTimeout, Buffer, URL };
   sb.globalThis = sb;
   sb.__cdbDiag = () => {};
@@ -471,13 +522,16 @@ ok(JSON.stringify(calls) === '[["cdb-cu-wlr:read"],["cdb-cu-wlr:set",false],["cd
   vm.runInContext(readFileSync(join(ROOT, "js/sender_guard.js"), "utf8"), ctx);
   vm.runInContext(readFileSync(join(ROOT, "js/extra_settings_main.js"), "utf8"), ctx);
   const ev = { sender: { getURL: () => "https://claude.ai/settings", isDestroyed: () => false }, senderFrame: { parent: null } };
-  for (const [ch, ...args] of [["cdb-cu-wlr:read"], ["cdb-cu-wlr:set", true]]) {
+  for (const [ch, ...args] of [["cdb-cu-wlr:read"], ["cdb-cu-wlr:set", true], ["cdb-model-favorites:read"], ["cdb-model-favorites:set", true],
+    ["cdb-model-favorites:view-set", { position: "above", mode: "all", items: [] }]]) {
     const r = handlers[ch] ? await handlers[ch](ev, ...args) : null;
     ok(!!r && r.ok === false && /Linux only/.test(r.error), "win32: " + ch + " answers Linux only: " + JSON.stringify(r));
   }
   ok(!readdirSync(profile).some((f) => /claude-desktop-extra/.test(f)), "win32: nothing written");
   rmSync(profile, { recursive: true, force: true });
 }
+
+checkStripper(ok, "__cdbEx_cuWlrStrip", stripperIn(readFileSync(join(ROOT, "js", "extra_settings_main.js"), "utf8"), "__cdbEx_cuWlrStrip"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -95,9 +95,9 @@ curl -fsSL https://patrickjaja.github.io/claude-desktop-extra/install.sh | sudo 
 sudo apt install claude-desktop-extra
 ```
 
-It replaces Anthropic's own `claude-desktop` package if installed (same files). The local Cowork VM tools come in as `Recommends`; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
+It replaces Anthropic's own `claude-desktop` package if installed (same files). The local Cowork VM tools come in as `Recommends`; the remaining step is Settings -> Extra -> Cowork (Linux) -> Set up, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_20.3155.2-4_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_20.10192.1-4_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
 </details>
 
 <a name="fedora--rhel-dnf-repository"></a>
@@ -110,9 +110,9 @@ curl -fsSL https://patrickjaja.github.io/claude-desktop-extra/install-rpm.sh | s
 sudo dnf install claude-desktop-extra
 ```
 
-The local Cowork VM tools come in as weak deps; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
+The local Cowork VM tools come in as weak deps; the remaining step is Settings -> Extra -> Cowork (Linux) -> Set up, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-20.3155.2-4.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-20.10192.1-4.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
 </details>
 
 <a name="nixos--nix"></a>
@@ -149,7 +149,7 @@ echo "app-misc/claude-desktop-extra Anthropic-TOS" >> /etc/portage/package.licen
 emerge --ask app-misc/claude-desktop-extra
 ```
 
-Updates arrive with your regular `emerge --sync` and world update. The `cowork` USE flag (off by default) pulls in QEMU and virtiofsd for the local Cowork VM; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
+Updates arrive with your regular `emerge --sync` and world update. The `cowork` USE flag (off by default) pulls in QEMU and virtiofsd for the local Cowork VM; the remaining step is Settings -> Extra -> Cowork (Linux) -> Set up, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 </details>
 
 <a name="appimage-any-distro"></a>
@@ -160,7 +160,7 @@ Updates arrive with your regular `emerge --sync` and world update. The `cowork` 
 Works on standard and immutable distros (Bazzite, Silverblue/Kinoite, SteamOS, Universal Blue). The `claude://` handler for sign-in registers itself on first launch.
 
 ```bash
-wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-20.3155.2-4-x86_64.AppImage
+wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-20.10192.1-4-x86_64.AppImage
 chmod +x Claude_Desktop-*-x86_64.AppImage && ./Claude_Desktop-*-x86_64.AppImage
 ```
 
@@ -194,8 +194,8 @@ The package replaces itself on the next regular upgrade, and your config is migr
 
 Cowork has two backends:
 
-- **Cloud Cowork** (claude.ai accounts only) runs in Anthropic's cloud and needs no KVM. Files and commands on this computer run in its local Cowork VM; Computer Use (screen and input) additionally needs a keyed device: Settings -> Extra -> Cowork (Linux) -> **Enable TPM access** (one administrator prompt).
-- **Local Cowork VM** (optional with a claude.ai account, the only Cowork in third-party inference mode) runs on the official native VM backend bundled in the package. The host needs QEMU + UEFI firmware + virtiofsd and access to `/dev/kvm` and `/dev/vhost-vsock`: Settings -> Extra -> Cowork (Linux) -> **Enable KVM access** (no relogin; restart the app so it probes again), or join the `kvm` group once (`sudo usermod -aG kvm "$USER"`, then log out and in). NixOS: `programs.claude-desktop-extra.kvmAccess.enable = true;`.
+- **Cloud Cowork** (claude.ai accounts only) runs in Anthropic's cloud and needs no KVM. Files and commands on this computer run in its local Cowork VM; Computer Use (screen and input) additionally needs a keyed device: Settings -> Extra -> Cowork (Linux) -> **Set up** (one administrator prompt).
+- **Local Cowork VM** (optional with a claude.ai account, the only Cowork in third-party inference mode) runs on the official native VM backend bundled in the package. The host needs QEMU + UEFI firmware + virtiofsd and access to `/dev/kvm` and `/dev/vhost-vsock`: Settings -> Extra -> Cowork (Linux) -> **Set up** (no relogin; restart the app so it probes again), or join the `kvm` group once (`sudo usermod -aG kvm "$USER"`, then log out and in). NixOS: `programs.claude-desktop-extra.kvmAccess.enable = true;`.
 
 Per-distro commands and troubleshooting: [docs/cowork.md](docs/cowork.md).
 </details>
@@ -218,12 +218,22 @@ Check it with `curl -fsSL https://patrickjaja.github.io/claude-desktop-extra/gpg
 Settings → **Extra** holds everything this project adds, no config file or `sudo` needed:
 
 - **[Themes](docs/themes.md)** - pick one of 141 palettes and 50 animated SVG backdrops (or your own), applied live across Chat, Cowork and Code.
-- **[Community](docs/patches.md#community-features)** - opt-in switches such as Files quick open, custom models and Escape stops Computer Use (see [Computer Use](docs/cu-escape-abort.md)).
+- **[Community](docs/patches.md#community-features)** - opt-in switches such as Files quick open, custom models, [read replies aloud](docs/auto-read-aloud.md), [chat export](docs/chat-export.md), [instruction presets](docs/instruction-presets.md) and Escape stops Computer Use (see [Computer Use](docs/cu-escape-abort.md)).
 - **[Cowork (Linux)](docs/cowork.md)** - the state of cloud Cowork and the local Cowork VM on this computer, with TPM and KVM access.
 - **[Computer Use](docs/computer-use.md)** - its status on this desktop and its switches.
 - **[Models](docs/custom-models.md)** - providers and models for the Code tab's model picker.
 - **[Anthropic](docs/feature-flags.md)** - every upstream feature flag as a switch.
 - **[Deployment](docs/third-party-inference.md#route-a-the-in-app-deployment-panel)** - the 1P/3P switch and the full third-party inference config.
+
+Every page has the same layout: a search box, sections, one sentence per setting with the rest under **Details**, and a footer that opens the files the page saves to (**Saved by this page**, **Your own overrides**).
+
+### Reset the Extra settings
+
+- **Reset this page** returns that page's settings to their defaults, also values you wrote by hand into `claude-desktop-extra.jsonc` (your comments stay). **Reset all Extra settings** does it for every page.
+- A system dialog lists what goes before anything is written. The old files are copied to `extra-backups/<date_time>/` in the settings folder (`~/.config/Claude` for the default profile; the five newest are kept).
+- Kept: API keys and model providers, the Jira site, email, token and saved queries, your instruction presets, your own themes, the TPM and KVM system rules, screen-sharing permissions and the third-party (3P) deployment files.
+- Cowork (Linux) stores no settings and Deployment edits Claude's own files, so neither has a page reset.
+- If the window cannot be used, run [`claude-desktop --reset-extra`](docs/command-line.md#resetting-the-extra-settings).
 
 ![The Extra section in Claude's Settings](docs/extra/extra-settings.png)
 
@@ -331,7 +341,7 @@ When another app has taken Escape, give **Cancel Quick write** a key of your own
 
 Run on Bedrock, Vertex AI, Azure AI Foundry or any Anthropic-compatible gateway, without a claude.ai login. Configure it in Settings → Extra → Deployment, or fleet-wide via `/etc/claude-desktop/managed-settings.json`. Linux guide: [docs/third-party-inference.md](docs/third-party-inference.md).
 
-**Non-Anthropic models through your gateway:** upstream silently drops gateway model IDs that do not look Anthropic (DeepSeek, Qwen, GLM, Kimi, gpt-oss, ...) from the model list and falls back to the default model. Turn on Settings → Extra → Community Features → **Allow non-Anthropic models** (opt-in, 3P mode, restart) to keep them in the model list, the picker and running sessions; HIPAA and admin model allowlists still apply. Recipes for single gateways: [docs/cookbook/](docs/cookbook/). A local server such as Ollama works as the gateway too, which puts a local model into Chat, Cowork and Code: [docs/cookbook/ollama.md](docs/cookbook/ollama.md#chat-cowork-and-code-on-ollama-3p-mode).
+**Non-Anthropic models through your gateway:** upstream silently drops gateway model IDs that do not look Anthropic (DeepSeek, Qwen, GLM, Kimi, gpt-oss, ...) from the model list and falls back to the default model. Turn on Settings → Extra → Community → **Allow non-Anthropic models** (opt-in, 3P mode, restart) to keep them in the model list, the picker and running sessions; HIPAA and admin model allowlists still apply. Recipes for single gateways: [docs/cookbook/](docs/cookbook/). A local server such as Ollama works as the gateway too, which puts a local model into Chat, Cowork and Code: [docs/cookbook/ollama.md](docs/cookbook/ollama.md#chat-cowork-and-code-on-ollama-3p-mode).
 
 ## Custom Models
 
@@ -339,11 +349,11 @@ Use models from other providers (DeepSeek, Kimi, GLM, MiniMax, Qwen, OpenRouter,
 
 ## Feature Flag Overrides (advanced)
 
-Override Anthropic's server-side feature flags in `~/.config/Claude/claude-desktop-extra.jsonc`, or flip them in Settings → Extra → Anthropic Features. Details: [docs/feature-flags.md](docs/feature-flags.md).
+Override Anthropic's server-side feature flags in `~/.config/Claude/claude-desktop-extra.jsonc`, or flip them in Settings → Extra → Anthropic. Details: [docs/feature-flags.md](docs/feature-flags.md).
 
 ## Patches
 
-We patch the official `app.asar` at repackage time: [`patches/community/`](docs/patches.md#community-features) (27 patches, opt-in features), [`patches/core/`](docs/patches.md#core-infrastructure) (12, infrastructure) and [`patches/linux/`](docs/patches.md#linux-compatibility) (41, Linux fixes). A patch that stops matching fails the build, and a patch is removed once upstream ships the behavior. Catalog: [docs/patches.md](docs/patches.md).
+We patch the official `app.asar` at repackage time: [`patches/community/`](docs/patches.md#community-features) (31 patches, opt-in features), [`patches/core/`](docs/patches.md#core-infrastructure) (13, infrastructure) and [`patches/linux/`](docs/patches.md#linux-compatibility) (41, Linux fixes). A patch that stops matching fails the build, and a patch is removed once upstream ships the behavior. Catalog: [docs/patches.md](docs/patches.md).
 
 ## Command-line flags
 
@@ -376,6 +386,7 @@ To add a feature, write one patch following [Adding your own feature](docs/patch
 - [claude-web-theme](https://github.com/mollymillions2035/claude-web-theme) - a Chrome extension that themes claude.ai in the browser. It imports Claude Desktop Extra theme files (`.jsonc`), including animated backdrops embedded as SVG. A Chrome Web Store release is planned; until then, build it and load it unpacked. Thanks to [@mollymillions2035](https://github.com/mollymillions2035) for building it.
 - [chatgpt-desktop-extra](https://github.com/BrentJMaxwell/chatgpt-desktop-extra) - the same idea for OpenAI's ChatGPT/Codex desktop on Arch Linux: animated themes, colour palettes and a searchable Codex model picker. Thanks to [@BrentJMaxwell](https://github.com/BrentJMaxwell) for building it.
 - [tweakcc](https://github.com/Piebald-AI/tweakcc) - a CLI tool for customizing Claude Code (system prompts, themes, UI). Same patching-JS-to-make-it-yours energy. Thanks to the Piebald team.
+- [Claude-QoL](https://github.com/lugia19/Claude-QoL) - a browser extension that adds quality-of-life features to claude.ai in the browser.
 - [agent-skills](https://github.com/addyosmani/agent-skills) - production-grade engineering skills for AI coding agents; the maintainer uses them to spec, plan and build changes here.
 
 ## Legal Notice

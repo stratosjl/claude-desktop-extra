@@ -10,6 +10,8 @@
  *   4. js/custom_shortcuts_page.js in headless Chromium (Read Aloud hydrated /
  *      deferred / streaming / playing, Voice Mode OR / qR / xR / /code guard,
  *      New Voice Chat /new + mistap settle, [data-keyboard-shortcut-input] sync)
+ *      and the Custom Shortcuts page of js/extra_settings_page.js: a refusal
+ *      message stays until the mouse press that leaves its field is over
  *
  * Usage: node scripts/tests/community/test-custom-shortcuts.mjs   (0=PASS, 1=FAIL, 3=SKIP)
  */
@@ -25,6 +27,7 @@ import { createRequire } from "node:module";
 import http from "node:http";
 import net from "node:net";
 import vm from "node:vm";
+import { checkSettingsWriter } from "../lib/settings-writer.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const PATCH_CS = join(ROOT, "patches", "community", "add_feature_custom_shortcuts");
@@ -32,6 +35,7 @@ const PATCH_QE = join(ROOT, "patches", "core", "fix_quick_entry_cli_toggle");
 const KDE_DBUS_JS = join(ROOT, "js", "kde_global_shortcuts_rebind.js");
 const SENDER_GUARD_JS = join(ROOT, "js", "sender_guard.js");
 const PAGE_JS_PATH = join(ROOT, "js", "custom_shortcuts_page.js");
+const KIT_MAIN_JS = join(ROOT, "js", "chat_page_kit_main.js");
 const SKIP_EXIT = 3;
 
 const require2 = createRequire(import.meta.url);
@@ -380,7 +384,8 @@ function loadMainHarness(opts = {}) {
 
   // Emit sender guard + custom shortcuts into one bundle file so IPC auth runs end-to-end.
   const bundlePath = join(base, "main.cjs");
-  writeFileSync(bundlePath, '"use strict";\n' + readFileSync(SENDER_GUARD_JS, "utf8") + "\n" + CU_CHUNK + CONTROLLER_CHUNK, "utf8");
+  writeFileSync(bundlePath, '"use strict";\n' + readFileSync(SENDER_GUARD_JS, "utf8") + "\n" +
+    (opts.kit ? readFileSync(KIT_MAIN_JS, "utf8") + "\n" : "") + CU_CHUNK + CONTROLLER_CHUNK, "utf8");
   execFileSync(PATCH_CS, [bundlePath], { stdio: "ignore" });
 
   if (opts.seedJson) writeFileSync(join(userData, "claude-desktop-extra.json"), JSON.stringify(opts.seedJson, null, 2));
@@ -393,6 +398,7 @@ function loadMainHarness(opts = {}) {
   const unregisterLog = [];
   const electronCalls = [];
   const execJsCalls = [];
+  const frameCalls = []; // what the shared chat helper sends, through the frame
   const navCalls = [];
   let winFocusCalls = 0;
 
@@ -405,8 +411,13 @@ function loadMainHarness(opts = {}) {
       if (!wcHandlers[ev]) wcHandlers[ev] = [];
       wcHandlers[ev].push(fn);
     },
+    mainFrame: {
+      url: opts.pageUrl || "https://claude.ai/chat/123",
+      executeJavaScript: (code) => { frameCalls.push(code); return Promise.resolve("started"); }
+    },
     executeJavaScript: (code) => {
       execJsCalls.push(code);
+      if (opts.answer) return Promise.resolve(opts.answer(code));
       if (code.includes("window.__cdbCustomShortcuts")) {
         return Promise.resolve({ ok: true, action: "mocked" });
       }
@@ -478,6 +489,8 @@ function loadMainHarness(opts = {}) {
   delete globalThis.__cdbCustomShortcutsMain;
   delete globalThis.__cdbCustomShortcuts;
   delete globalThis.__cdbSenderGuard;
+  delete globalThis.__cdbPageFeature;
+  delete globalThis.__cdbPageFeatureQ;
   globalThis.__cdbToolPath = { which: (name) => (name === "busctl" ? busctlPath : null) };
   globalThis.__cdbNavigation = {
     getDispatcher: () => ({ dispatchNavigate: (p) => navCalls.push(p) })
@@ -518,6 +531,8 @@ function loadMainHarness(opts = {}) {
     delete globalThis.__cdbCustomShortcutsMain;
     delete globalThis.__cdbCustomShortcuts;
     delete globalThis.__cdbSenderGuard;
+    delete globalThis.__cdbPageFeature;
+    delete globalThis.__cdbPageFeatureQ;
   }
 
   const trustedEv = (url = "https://claude.ai/chat/123") => ({
@@ -553,6 +568,7 @@ function loadMainHarness(opts = {}) {
     openPage,
     emitApp: (ev) => (appListeners[ev] || []).forEach((fn) => fn()),
     execJsCalls,
+    frameCalls,
     navCalls,
     winFocusCalls: () => winFocusCalls,
     trustedEv,
@@ -572,11 +588,11 @@ function loadMainHarness(opts = {}) {
 
   const st0 = h.ipcHandlers["cdb-shortcuts:pref-read"](h.trustedEv());
   ok(st0.ok === true && st0.enabled === false && st0.enabledLocked === false &&
-     st0.lockedByJsonc === false && st0.actions.length === 6 &&
+     st0.lockedByJsonc === false && st0.actions.length === 10 &&
      st0.actions.some((a) => a.id === "sendNow" && a.slug === "send-now") &&
      st0.actions.every((a) => a.accelerator === "" && a.scope === (a.id === "cancelQuickWrite" || a.id === "stopComputerUse" ? "global" : "app")) &&
      st0.session.sessionType === "x11",
-     "default state is off, 6 unbound actions (Cancel Quick write and Stop Computer Use Global, the rest In-app), X11 detected");
+     "default state is off, 10 unbound actions (Cancel Quick write and Stop Computer Use Global, the rest In-app), X11 detected");
 
   ok(h.execJsCalls.length === 0,
      "opt-in gating: dom-ready does NOT inject page script while customShortcuts is disabled");
@@ -863,6 +879,7 @@ function loadMainHarness(opts = {}) {
     ["KDE Plasma 6.6+", { desktop: "KDE", portalVersion: 1 }, true, null],
     ["KDE in XWayland mode", { desktop: "KDE", useXwayland: "1" }, true, ["XWayland mode", cli]],
     ["sway, a named profile", { desktop: "sway" }, true, ["exec claude-desktop --profile=work --trigger"], { CLAUDE_PROFILE: "work" }],
+    ["sway, no valid profile name", { desktop: "sway" }, true, ["exec " + cli], { CLAUDE_PROFILE: "x; rm -rf ~" }],
     ["sway, an AppImage", { desktop: "sway" }, true, ["exec '/opt/my apps/Claude.AppImage' --trigger"], { APPIMAGE: "/opt/my apps/Claude.AppImage" }],
     ["sway, an AppImage with a comma in its path", { desktop: "sway" }, true, ["exec '/opt/a,b/Claude.AppImage' --trigger"], { APPIMAGE: "/opt/a,b/Claude.AppImage" }],
     ["KDE below 6.6 (Anthropic's own route)", { desktop: "KDE", portalVersion: 1 }, false, null, {}, true],
@@ -886,6 +903,24 @@ function loadMainHarness(opts = {}) {
   delete globalThis.__cdbDiag;
 }
 
+// The session note names the profile in its command.
+{
+  const prev = process.env.CLAUDE_PROFILE;
+  for (const [opts, before, after] of [
+    [{ desktop: "sway" }, "Wayland (sway) - in-app shortcuts work; no GlobalShortcuts desktop portal here, so bind `claude-desktop --trigger-shortcut <action>", "` in your compositor for global hotkeys."],
+    [{ desktop: "Hyprland", portalVersion: 1 }, "Wayland (Hyprland) - in-app shortcuts work; global hotkeys need a `global` or `exec, claude-desktop --trigger-shortcut <action>", "` bind in hyprland.conf."],
+    [{ desktop: "GNOME", portalVersion: 1 }, "Wayland (GNOME) - in-app shortcuts work; global portal binds require approving the system prompt once (or bind `claude-desktop --trigger-shortcut <action>", "` in GNOME Settings -> Keyboard)."]
+  ]) for (const [name, flag] of [["", ""], ["a_B-9", " --profile=a_B-9"], ["$(id)", ""]]) {
+    process.env.CLAUDE_PROFILE = name;
+    const w = loadMainHarness({ sessionType: "wayland", waylandDisplay: "wayland-1", ...opts });
+    await w.flush();
+    const got = w.ipcHandlers["cdb-shortcuts:pref-read"](w.trustedEv()).session.note;
+    ok(got === before + flag + after, "session note, " + opts.desktop + ", profile " + JSON.stringify(name), got);
+    w.restoreEnv();
+  }
+  if (prev === undefined) delete process.env.CLAUDE_PROFILE; else process.env.CLAUDE_PROFILE = prev;
+}
+
 // Stop Computer Use: runs in the main process through upstream's own stop, Global only.
 {
   const ID = "stopComputerUse", SLUG = "stop-computer-use";
@@ -906,7 +941,7 @@ function loadMainHarness(opts = {}) {
   call("pref-set", true);
   ok(h.registeredGlobals.size === 0 && calls.length === 0, "switch on, no key set: nothing registered, nothing stopped");
   const st = row(call("pref-read"));
-  ok(st.slug === SLUG && st.globalOnly === true && st.scope === "global" && st.note === "" && /GNOME and niri/.test(st.description),
+  ok(st.slug === SLUG && st.globalOnly === true && st.scope === "global" && st.note === "" && st.description === "Stops Claude while it uses the computer, like Escape does.",
      "the row: slug, Global only, no extra note on X11");
   const app = call("scope", ID, "app");
   ok(!app.ok && /Global shortcut only/.test(app.error) && row(call("pref-read")).scope === "global", "In-app scope is refused");
@@ -1388,6 +1423,10 @@ function loadMainHarness(opts = {}) {
   const stopGot = got.splice(3);
   ok(s1.code === 0 && s2.code === 0 && sameJson(stopGot, ["|shortcut:stop-computer-use", "|shortcut:stop-computer-use"]),
      "launcher: stop-computer-use and stopComputerUse both send the slug");
+  for (const [slug, id] of [["prev-own-message", "prevOwnMessage"], ["next-own-message", "nextOwnMessage"], ["export-chat", "exportChat"], ["auto-read-aloud", "autoReadAloud"]]) {
+    const n1 = await launch(["--trigger-shortcut", slug]), n2 = await launch(["--trigger-shortcut=" + id]);
+    ok(n1.code === 0 && n2.code === 0 && sameJson(got.splice(3), ["|shortcut:" + slug, "|shortcut:" + slug]), "launcher: " + slug + " and " + id + " both send the slug");
+  }
   const e = await launch(["--trigger-shortcut", "cancel-everything"]);
   ok(a.code === 0 && b.code === 0 && d.code === 0 && e.code === 2 &&
      sameJson(got, ["|shortcut:cancel-quick-write", "-work|shortcut:cancel-quick-write", "-work|shortcut:cancel-quick-write"]),
@@ -1481,7 +1520,7 @@ section("3b. Quick write hold keys: names, storage, checks, the page's rows");
   await t.call("recording", false); await t.call("recording", true); await t.call("hold-bind", "talk", "F9");
   ok(sameJson([failedBind.ok, mid, t.q.calls.slice(1)], [false, ["pause true"], ["pause false", "pause true", "apply"]]), "recording pauses the helper's keys; a refused key keeps the pause, a taken one is applied, which ends it", JSON.stringify(t.q.calls));
   await t.call("reset");
-  ok(t.disk() === undefined || (!t.disk().holdKeys && !t.disk().bindings), "Reset all clears the hold keys too", JSON.stringify(t.disk()));
+  ok(t.disk() === undefined || (!t.disk().holdKeys && !t.disk().bindings), "Reset clears the hold keys too", JSON.stringify(t.disk()));
   t.close();
 
   // Off in the menu, a refused key, a class this desktop lacks.
@@ -1636,7 +1675,7 @@ section("3b. Quick write hold keys: names, storage, checks, the page's rows");
     ["X11", { classes: null, st: { wayland: false, provided: false } }, { sessionType: "x11", desktop: "XFCE", prefs: { sableOtterDictateHold: "right-shift" } }, ["anthropic", /^Anthropic's version runs here\. Change its keys in Settings > Desktop app > Quick write\.$/, "Right Shift"]],
     ["KDE, Anthropic's chosen", { classes: null, st: { provided: false, upstream: true, choice: true } }, { desktop: "KDE" }, ["anthropic", /switch to Claude Desktop Extra's version there\.$/, "Right Ctrl"]],
     ["an older helper", { classes: null }, {}, ["extra", /cannot use other keys/, "Right Ctrl"]],
-    ["a helper that ended before it answered", { classes: null, st: { usable: null, offered: false, caps: null, reason: "wlroots-bridge ended (exit 1)" } }, {}, ["extra", /^The keys can be changed once Claude has looked at what this desktop can do\.$/, "Right Ctrl"]],
+    ["a helper that ended before it answered", { classes: null, st: { usable: null, offered: false, caps: null, reason: "wlroots-bridge ended (exit 1)" } }, {}, ["extra", /^The keys can be changed once Claude has looked at what this desktop can do\.$/, "Not known yet"]],
     ["a step to do first", { classes: null, st: { usable: false } }, {}, ["extra", /does not work here yet/, "Right Ctrl"]]
   ]) {
     const x = await open(o, main), s = (await x.call("hold-read")).holdKeys;
@@ -1652,11 +1691,11 @@ section("3b. Quick write hold keys: names, storage, checks, the page's rows");
     ok((await x.call("hold-bind", "dictate", "")).ok && !x.disk().holdKeys && x.disk().bindings.readAloud && !(await x.rows()).dictate.canReset && !sent(), "... and can be removed there, without a helper", JSON.stringify(x.disk()));
     writeFileSync(join(x.h.userData, "claude-desktop-extra.json"), JSON.stringify({ customShortcuts: { holdKeys: { dictate: "F8" }, bindings: { readAloud: { accelerator: "Ctrl+Alt+R", scope: "app" } } } }));
     const res = await x.call("reset");
-    ok(res.ok && !x.disk() && res.said === "Cleared editable custom shortcuts" && !res.holdKeys.stored && !sent(), "Reset all on X11 clears it too", JSON.stringify(x.disk()));
+    ok(res.ok && !x.disk() && res.said === "Cleared editable custom shortcuts" && !res.holdKeys.stored && !sent(), "Reset on X11 clears it too", JSON.stringify(x.disk()));
     x.close();
-    // Nobody serves the desktop: no rows, but Reset all is there and says what it does.
+    // Nobody serves the desktop: no rows, but the reset is there and does what the line says.
     const y = await open({ classes: null, st: { provided: false } }, { seedJson: { customShortcuts: { holdKeys: { dictate: "F8" } } } }), s = (await y.call("hold-read")).holdKeys;
-    ok(!s.rows.length && s.stored && /Your own keys for other desktops are kept\. Reset all shortcuts removes them\.$/.test(s.line) && (await y.call("reset")).ok && !y.disk(), "nobody serves the desktop: the stored keys are named and can be removed", s.line);
+    ok(!s.rows.length && s.stored && /Your own keys for other desktops are kept\. Reset this page removes them\.$/.test(s.line) && (await y.call("reset")).ok && !y.disk(), "nobody serves the desktop: the stored keys are named and can be removed", s.line);
     y.close();
     // What is no key at all can be removed as well; what the .jsonc sets cannot.
     const z = await open({ classes: FULL }, { seedJsonc: '{ "customShortcuts": { "holdKeys": { "card": "F9" } } }', seedJson: { customShortcuts: { holdKeys: { dictate: "constructor", card: "F10" } } } });
@@ -1677,9 +1716,39 @@ section("3b. Quick write hold keys: names, storage, checks, the page's rows");
     ok(s.editable && /^Quick write is off until it has a key/.test(s.line) && s.rows[0].error === "Right Ctrl cannot be held on this desktop the way it is set up. Record a function key such as F8 here, that works." && /Your key Left Alt cannot be used here either\.$/.test(s.rows[0].note) && !s.rows[1].error && /^Right Alt cannot be held/.test(s.rows[2].error), "no modifier can be held: each row says so instead of showing a working default", JSON.stringify(s));
     x.close();
   }
+  {
+    // Ours serves and the helper has not answered: no menu key is named as the default.
+    const x = await open({ classes: null, st: { desktop: "niri", usable: null, caps: null } }, { desktop: "niri", prefs: { sableOtterTalkHold: "off" }, seedJson: { customShortcuts: { holdKeys: { card: "F10" } } } }), s = (await x.call("hold-read")).holdKeys, n = Object.fromEntries(s.rows.map((y) => [y.id, y]));
+    ok(["dictate", "card"].every((id) => n[id].key === "Not known yet" && !n[id].isDefault && !n[id].editable && !n[id].error && /The key is shown once Quick write has started\./.test(n[id].note)), "no answer yet: no key, no \"(default)\", a note, read only", JSON.stringify(s.rows));
+    ok(n.talk.key === "Off" && !/shown once/.test(n.talk.note) && n.card.canReset && /Your own key F10 is stored/.test(n.card.note), "... a mode that is off says Off, and a stored key can still be removed", JSON.stringify([n.talk, n.card]));
+    x.close();
+    const y = await open({ classes: null, st: { desktop: "niri", provided: false, upstream: true, caps: null } }, { desktop: "GNOME" }), u = (await y.call("hold-read")).holdKeys;
+    ok(u.provider === "anthropic" && u.rows[0].key === "Right Ctrl" && u.rows[0].isDefault && !/shown once/.test(u.rows[0].note), "Anthropic's version: its menus' keys, as before", JSON.stringify(u.rows[0]));
+    y.close();
+  }
+  {
+    // Our helper does not run: not the desktop's fault.
+    const x = await open({ classes: null, st: { provided: false, helperBroken: true, desktop: "niri", caps: null } }, { desktop: "niri" }), s = (await x.call("hold-read")).holdKeys;
+    ok(s.provider === "none" && !s.rows.length && s.line === "Quick write's helper could not be started, so there are no keys to set. Run claude-desktop --diagnose in a terminal to see why.", "the helper cannot run: the line says so and where to look", s.line);
+    for (const [name, flag] of [["work", " --profile=work"], ["x; rm -rf ~", ""]]) {
+      process.env.CLAUDE_PROFILE = name;
+      const line = (await x.call("hold-read")).holdKeys.line;
+      delete process.env.CLAUDE_PROFILE;
+      ok(line === s.line.replace("--diagnose", "--diagnose" + flag), "... in the profile " + JSON.stringify(name), line);
+    }
+    const b = await x.call("hold-bind", "dictate", "F8");
+    ok(!b.ok && b.error === s.line && !x.disk(), "... and main refuses a change with it", b.error);
+    const note = async (h) => (await h.call("pref-read")).actions.find((a) => a.id === "cancelQuickWrite").note;
+    ok(await note(x) === "Quick write's helper could not be started, so this action does nothing here.", "... and the Cancel Quick write row names the same cause", await note(x));
+    x.close();
+    const y = await open({ classes: null, st: { provided: false, helperBroken: true } }, { seedJson: { customShortcuts: { holdKeys: { dictate: "F8" } } } }), k = (await y.call("hold-read")).holdKeys;
+    ok(k.stored && /to see why\. Your own keys are kept\. Reset this page removes them\.$/.test(k.line), "... with stored keys, which are kept", k.line);
+    y.close();
+  }
   const none = await open({ classes: null, st: { provided: false } });
   const ns = (await none.call("hold-read")).holdKeys;
   ok(ns.provider === "none" && !ns.rows.length && ns.line === "Quick write is not available on this desktop.", "nobody serves it: one line, no rows");
+  ok((await none.call("pref-read")).actions.find((a) => a.id === "cancelQuickWrite").note === "Quick write is not available on this desktop, so this action does nothing here.", "... and the Cancel Quick write row keeps saying so");
   none.close();
   const off = await open({ classes: FULL, active: false }, { prefs: { sableOtterEnabled: false } });
   ok(/count once Dictate anywhere is on/.test((await off.call("hold-read")).holdKeys.line) && (await off.call("hold-bind", "dictate", "F8")).ok && off.disk().holdKeys.dictate === "F8", "Quick write off: editable, and it says when the keys count");
@@ -1689,6 +1758,18 @@ section("3b. Quick write hold keys: names, storage, checks, the page's rows");
     const s = h.ipcHandlers["cdb-shortcuts:pref-read"](h.trustedEv());
     ok(s.ok && s.holdKeys === null && !(await h.ipcHandlers["cdb-shortcuts:hold-bind"](h.trustedEv(), "dictate", "F8")).ok, "without the adapter: no section, no change");
     h.restoreEnv();
+  }
+
+  // The adapter gave its helper up and the helper works again: nothing is bound.
+  for (const [label, o, main] of [
+    ["sway", { classes: FULL }, {}],
+    ["GNOME", { classes: GN, confirm: true, st: { desktop: "gnome", desktopKey: "gnome", caps: { keys: "none" } } }, { desktop: "GNOME", sessionType: "wayland" }],
+    ["before any answer", { classes: null, st: { usable: false, offered: true, caps: null } }, {}]
+  ]) {
+    const x = await open({ ...o, st: { ...o.st, failed: true, bound: [], reason: "wlroots-bridge failed 4 times (gave no answer)" } }, main), s = (await x.call("hold-read")).holdKeys;
+    ok(s.line === "Quick write is off: wlroots-bridge failed 4 times (gave no answer). Turn Dictate anywhere off and on again, or restart Claude.", "given up, " + label + ": a line says so and what to do", s.line);
+    ok(s.rows.length === 3 && s.rows.every((y) => !/Apps do not|is not set/.test(y.note + y.error)), "... and no row claims that apps do not get its key", JSON.stringify(s.rows));
+    x.close();
   }
 
   // GNOME: the rows change first, Apply asks once for all.
@@ -1712,11 +1793,224 @@ section("3b. Quick write hold keys: names, storage, checks, the page's rows");
   gs = (await g.call("hold-read")).holdKeys;
   ok(gs.rows[0].draft && gs.rows[0].error === "F1 is taken by GNOME: Help." && gs.dirty && gs.message.bad, "a key GNOME has: the row says so and can be changed", gs.rows[0].error);
   g.q.detail = {}; g.q.calls.length = 0; await g.call("reset");
-  ok(sameJson(g.q.calls, ['ask {"dictate":"f8","talk":"f9"}']) && g.disk().holdKeys.dictate === "F3", "Reset all asks GNOME for the defaults; the file changes when it agreed", JSON.stringify([g.q.calls, g.disk()]));
+  ok(sameJson(g.q.calls, ['ask {"dictate":"f8","talk":"f9"}']) && g.disk().holdKeys.dictate === "F3", "Reset asks GNOME for the defaults; the file changes when it agreed", JSON.stringify([g.q.calls, g.disk()]));
   g.close();
   const go = await open({ classes: GN, confirm: true, active: false, st: { desktop: "gnome", desktopKey: "gnome" } }, { desktop: "GNOME", portalVersion: 1, prefs: { sableOtterEnabled: false } });
   ok((await go.call("hold-bind", "dictate", "F2")).ok && go.disk().holdKeys.dictate === "F2" && !(await go.rows()).dictate.draft, "GNOME with Quick write off: stored, GNOME asks when it is turned on");
   go.close();
+}
+
+// --- a binding written by hand as plain text --------------------------------
+section("Bindings written by hand as plain text survive a change in Settings");
+{
+  const run = async (bindings, ...calls) => {
+    const h = loadMainHarness({ sessionType: "x11", desktop: "XFCE", seedJson: { customShortcuts: { bindings } } });
+    await h.flush();
+    const before = h.ipcHandlers["cdb-shortcuts:pref-read"](h.trustedEv());
+    let res;
+    for (const [ch, ...args] of calls) res = await h.ipcHandlers["cdb-shortcuts:" + ch](h.trustedEv(), ...args);
+    const file = join(h.userData, "claude-desktop-extra.json");
+    const stored = ((JSON.parse(readFileSync(file, "utf8")).customShortcuts) || {}).bindings || {};
+    h.restoreEnv();
+    return { res, before, stored };
+  };
+  const app = (accelerator) => ({ accelerator, scope: "app" });
+  const two = { readAloud: "Ctrl+Alt+R", sendNow: "control+alt+s" };
+
+  let x = await run(two, ["bind", "voiceMode", "Ctrl+Alt+V"]);
+  ok(x.res.ok && sameJson(x.stored, { readAloud: app("Ctrl+Alt+R"), sendNow: app("Ctrl+Alt+S"), voiceMode: app("Ctrl+Alt+V") }),
+     "two plain-text keys and a third bound in Settings: all three stay, as objects", JSON.stringify(x.stored));
+
+  x = await run(two, ["scope", "readAloud", "global"]);
+  ok(x.res.ok && sameJson(x.stored, { readAloud: { accelerator: "Ctrl+Alt+R", scope: "global" }, sendNow: app("Ctrl+Alt+S") }),
+     "changing the scope of a plain-text key keeps the key", JSON.stringify(x.stored));
+
+  x = await run(two, ["bind", "readAloud", ""]);
+  ok(x.res.ok && sameJson(x.stored, { sendNow: app("Ctrl+Alt+S") }), "clearing a plain-text key removes only that one", JSON.stringify(x.stored));
+
+  x = await run({ readAloud: "Ctrl+C", sendNow: "Ctrl+Alt+S" }, ["bind", "voiceMode", "Ctrl+Alt+V"]);
+  ok(x.before.actions.find((a) => a.id === "readAloud").accelerator === "" &&
+     sameJson(x.stored, { sendNow: app("Ctrl+Alt+S"), voiceMode: app("Ctrl+Alt+V") }),
+     "text that is no key is ignored on read and dropped on a write", JSON.stringify(x.stored));
+
+  x = await run({ cancelQuickWrite: "Ctrl+Alt+X" }, ["bind", "voiceMode", "Ctrl+Alt+V"]);
+  ok(x.res.ok && sameJson(x.stored.cancelQuickWrite, { accelerator: "Ctrl+Alt+X", scope: "global" }),
+     "a plain-text key of a Global-only action is stored as Global", JSON.stringify(x.stored));
+
+  const own = { accelerator: "ctrl+alt+r", scope: "app", note: "mine" };
+  x = await run({ readAloud: own }, ["bind", "voiceMode", "Ctrl+Alt+V"]);
+  ok(x.res.ok && sameJson(x.stored.readAloud, own), "an object written by hand stays as it is", JSON.stringify(x.stored));
+}
+
+// --- 3c. The shared chat helper: in the page while the switch is on ---------
+section("3c. the shared chat helper follows the switch");
+{
+  const ID = "custom-shortcuts";
+  const starts = (h) => h.frameCalls.filter((c) => c.includes('k.apply("' + ID + '", {')).length;
+  const stops = (h) => h.frameCalls.filter((c) => c.includes('k.apply("' + ID + '", null)')).length;
+  const open = async (o) => { const h = loadMainHarness({ kit: true, ...o }); await h.flush(); return h; };
+  let h = await open({ seedJson: { customShortcuts: { enabled: false } } });
+  ok(h.frameCalls.length === 0, "switch off: no helper in the page");
+  h.ipcHandlers["cdb-shortcuts:pref-set"](h.trustedEv(), true);
+  ok(starts(h) === 1 && h.frameCalls[0].includes("__CDB_CHAT_PAGE_KIT_PAGE_SRC__"), "switched on: the helper goes into the open page, without a reload");
+  h.ipcHandlers["cdb-shortcuts:pref-set"](h.trustedEv(), false);
+  ok(stops(h) === 1, "switched off: it is told to stop");
+  h.ipcHandlers["cdb-shortcuts:pref-set"](h.trustedEv(), true);
+  writeFileSync(join(h.userData, "claude-desktop-extra.json"), "{}");
+  await h.api._syncGlobalShortcuts();
+  ok(starts(h) === 2 && stops(h) === 2, "a page reset takes the switch out of the file: it is told to stop as well");
+  h.restoreEnv();
+  h = await open({ seedJson: { customShortcuts: { enabled: true } }, seedJsonc: '{ "customShortcuts": { "bindings": { "readAloud": "Ctrl+Alt+R" } } }' });
+  ok(starts(h) === 1, "a .jsonc with key bindings only does not switch it off: enabled comes from the .json");
+  h.restoreEnv();
+  h = await open({ seedJson: { customShortcuts: { enabled: true } }, seedJsonc: '{ "customShortcuts": { "enabled": false } }' });
+  ok(h.frameCalls.length === 0, "enabled: false in the .jsonc wins");
+  h.restoreEnv();
+  // The page was loaded with the switch off; the file was then changed by hand.
+  let asked = 0;
+  h = await open({
+    seedJson: { customShortcuts: { enabled: false } },
+    answer: (code) => (code.includes("trigger(\"readAloud\"") ? (++asked === 1 ? { ok: false, reason: "page-helper-missing" } : { ok: true, action: "readAloud" }) : "installed")
+  });
+  writeFileSync(join(h.userData, "claude-desktop-extra.json"), JSON.stringify({ customShortcuts: { enabled: true } }));
+  const res = await globalThis.__cdbCustomShortcuts.trigger("read-aloud", "socket");
+  ok(res.ok && asked === 2 && starts(h) === 1 && h.execJsCalls[0].startsWith("(function(){return window.__cdbChat ?"), "read aloud on a page without the helper puts it in and asks once more");
+  h.restoreEnv();
+  h = await open({ seedJson: { customShortcuts: { enabled: true } } });
+  h.execJsCalls.length = 0;
+  await globalThis.__cdbCustomShortcuts.trigger("voice-mode", "socket");
+  ok(!h.execJsCalls[0].includes("__cdbChat"), "the other actions do not depend on the helper");
+  h.restoreEnv();
+}
+
+// --- 3d. Own messages, Export chat, Read replies aloud on/off -----------------
+section("3d. the four actions for chats, main process");
+{
+  const NEW = [["prevOwnMessage", "prev-own-message"], ["nextOwnMessage", "next-own-message"], ["exportChat", "export-chat"], ["autoReadAloud", "auto-read-aloud"]];
+  const bindings = { prevOwnMessage: "Alt+Up", nextOwnMessage: "Alt+Down", exportChat: "Ctrl+Alt+E", autoReadAloud: "Ctrl+Alt+R", readAloud: "Ctrl+Alt+L" };
+  // What the page says about Anthropic's own jump keys (flag 2149681774). It was off in every
+  // live run; "on" was never seen live.
+  let flag = "off";
+  const FLAG = (code) => code.includes("s.upstreamJumps()");
+  let reply = (code) => (code.includes("s.notice") ? true : { ok: true, action: "x" });
+  const h = loadMainHarness({ kit: true, seedJson: { customShortcuts: { enabled: true, bindings } }, answer: (code) => (FLAG(code) ? flag : reply(code)) });
+  await h.flush();
+  const asked = () => h.execJsCalls.splice(0).filter((c) => !FLAG(c));
+  const settle = () => new Promise((r) => setTimeout(r, 10));
+  const said = (list) => list.map((c) => /s\.notice\((".*?")\);\}\)\(\)$/.exec(c)).filter(Boolean).map((m) => JSON.parse(m[1]));
+  const key = (k, more = {}) => ({ type: "keyDown", alt: true, key: k, code: k, ...more });
+
+  const rows = h.ipcHandlers["cdb-shortcuts:pref-read"](h.trustedEv()).actions;
+  ok(NEW.every(([id, slug]) => rows.some((a) => a.id === id && a.slug === slug && !a.globalOnly)), "the four rows with their command line names, in-app or Global");
+  ok(NEW.every(([id]) => { const d = rows.find((a) => a.id === id).description; return d.split(/\s+/).length <= 25 && /^[^.]+\.$/.test(d); }), "each description is one sentence of at most 25 words");
+  asked();
+  ok(h.fireBeforeInput(key("ArrowUp")) && h.fireBeforeInput(key("ArrowDown")), "the in-app keys take Alt+Up and Alt+Down from the page, which would scroll by itself");
+  await settle();
+  let calls = asked();
+  ok(calls.length === 2 && calls[0].includes('trigger("prevOwnMessage"') && calls[1].includes('trigger("nextOwnMessage"') && calls.every((c) => c.startsWith("(function(){return window.__cdbChat ?")), "... and ask the page to jump, with the shared helper");
+  ok(h.fireBeforeInput(key("ArrowUp", { isAutoRepeat: true })) && h.fireBeforeInput(key("ArrowDown", { isAutoRepeat: true })), "a held jump key: the repeats are taken too");
+  ok(!h.fireBeforeInput({ type: "keyDown", control: true, alt: true, key: "e", code: "KeyE", isAutoRepeat: true }) && !h.fireBeforeInput(key("ArrowUp", { isAutoRepeat: true, shift: true })), "... only for the jump keys and only for the bound combination");
+  await settle(); ok(asked().length === 0, "... and jump no second time");
+
+  reply = () => ({ ok: false, action: "prevOwnMessage", reason: "upstream-keys" });
+  h.fireBeforeInput(key("ArrowUp")); await settle(); asked();
+  ok(!h.fireBeforeInput(key("ArrowUp")) && !h.fireBeforeInput(key("ArrowDown")) && !h.fireBeforeInput(key("ArrowUp", { isAutoRepeat: true })), "a jump that finds Claude's own jump keys on lets the keys through from then on");
+  await settle(); ok(asked().length === 0 && h.fireBeforeInput({ type: "keyDown", control: true, alt: true, key: "e", code: "KeyE" }), "... the other shortcuts go on");
+  h.openPage(); await settle(); ok(h.fireBeforeInput(key("ArrowUp")), "... and a new document starts over");
+  await settle(); asked();
+  h.openPage(); await settle(); let late; reply = () => new Promise((f) => { late = f; });
+  h.fireBeforeInput(key("ArrowUp")); const before = late; // the new page's scripts ask as well
+  h.openPage(); before({ ok: false, reason: "upstream-keys" }); await settle();
+  ok(h.fireBeforeInput(key("ArrowUp")), "an answer of the document before does not count for the new one");
+  late({ ok: true }); await settle(); asked();
+  reply = () => ({ ok: false, reason: "upstream-keys" });
+  await h.api.trigger("read-aloud", "socket"); await h.api.trigger("export-chat", "socket"); await settle();
+  ok(h.fireBeforeInput(key("ArrowUp")), "the same words from Read aloud or Export chat do not make the jump keys step aside");
+  await settle(); h.openPage(); await settle(); asked();
+
+  // Anthropic's keys: the page is asked before a press can be taken.
+  {
+    const up = key("ArrowUp"), down = key("ArrowDown"), questions = () => h.execJsCalls.filter(FLAG).length;
+    h.execJsCalls.length = 0; flag = "on"; h.openPage(); await settle();
+    ok(questions() === 1 && !h.fireBeforeInput(up) && !h.fireBeforeInput(down) && !h.fireBeforeInput(key("ArrowUp", { isAutoRepeat: true })) && !asked().some((c) => /trigger\("(?:prev|next)OwnMessage"/.test(c)), "Claude's own jump keys are on: the first press of a document is already left to them");
+    flag = new Promise(() => {}); h.openPage(); await settle();
+    ok(!h.fireBeforeInput(up), "while the page has not answered yet the key is left to it");
+    let now; flag = new Promise((f) => { late = f; }); h.openPage(); await settle(); flag = new Promise((f) => { now = f; }); h.openPage(); await settle(); late("on"); await settle(); now("off"); await settle();
+    ok(h.fireBeforeInput(up), "an answer of the document before does not count"); await settle();
+    const real = globalThis.setTimeout, waits = []; // 24 s of asking, without waiting
+    globalThis.setTimeout = (f, ms, ...a) => (ms >= 500 ? (waits.push(ms), real(f, 1, ...a)) : real(f, ms, ...a));
+    let n = 0; flag = { toString: () => "off" }; h.execJsCalls.length = 0; h.openPage(); await new Promise((f) => real(f, 60));
+    ok(questions() === 7 && waits.join() === "500,1000,1500,3000,6000,12000" && h.fireBeforeInput(up), "no answer at all: asked seven times in 24 s, then the key is ours: a lost flag does not switch the action off");
+    await settle(); waits.length = 0; h.execJsCalls.length = 0; flag = Promise.reject(new Error("gone")); flag.catch(() => {}); h.openPage(); await new Promise((f) => real(f, 5)); flag = "on"; await new Promise((f) => real(f, 40));
+    ok(waits.length >= 1 && !h.fireBeforeInput(up), "flags that come later than the page are found by a later question");
+    globalThis.setTimeout = real;
+    h.ipcHandlers["cdb-shortcuts:pref-set"](h.trustedEv(), true); await settle(); h.execJsCalls.length = 0; h.fireBeforeInput(up); await settle();
+    ok(questions() === 0, "one answer per document");
+    // On other keys nothing of Anthropic's is taken: the page answers and says why.
+    await h.ipcHandlers["cdb-shortcuts:bind"](h.trustedEv(), "prevOwnMessage", "Ctrl+Alt+P"); await h.ipcHandlers["cdb-shortcuts:bind"](h.trustedEv(), "nextOwnMessage", ""); asked();
+    ok(h.fireBeforeInput({ type: "keyDown", control: true, alt: true, key: "p", code: "KeyP" }) && !h.fireBeforeInput(up), "another key is taken also where Claude's own are on"); await settle();
+    ok(asked().filter((c) => c.includes('trigger("prevOwnMessage"')).length === 1, "... and the page is asked to jump, which refuses with a notice");
+    h.execJsCalls.length = 0; h.openPage(); await settle(); ok(questions() === 0, "without one of the two keys bound the page is not asked for its flags");
+    flag = "on"; await h.ipcHandlers["cdb-shortcuts:bind"](h.trustedEv(), "prevOwnMessage", "Alt+Up"); await settle();
+    ok(questions() === 1 && !h.fireBeforeInput(up), "bound while the page is open: asked at once");
+    flag = "off"; await h.ipcHandlers["cdb-shortcuts:bind"](h.trustedEv(), "nextOwnMessage", "Alt+Down"); h.openPage(); await settle(); asked();
+  }
+
+  reply = (code) => (code.includes("s.notice") ? true : { ok: true, action: "x" });
+  for (const [id, slug] of NEW.slice(0, 3)) {
+    const r = await h.api.trigger(slug, "socket"); calls = asked();
+    ok(r.ok && calls.length === 1 && calls[0].includes('trigger("' + id + '"') && calls[0].startsWith("(function(){return window.__cdbChat ?"), "socket: " + slug);
+  }
+  for (const [answer, want] of [[{ ok: false, reason: "no-chat", detail: "x" }, { ok: false, reason: "no-chat" }], [{ ok: false, reason: "made up\n" + "x".repeat(99) }, { ok: false, reason: "refused" }], [{ ok: true, result: "x" }, { ok: true }], [{ ok: "yes" }, { ok: false, reason: "refused" }], [null, { ok: false, reason: "refused" }]]) {
+    reply = () => answer; const r = await h.api.trigger("export-chat", "socket");
+    ok(sameJson(r, { ok: want.ok, action: "exportChat", ...(want.reason ? { reason: want.reason } : {}) }), "the page's answer " + JSON.stringify(answer).slice(0, 40) + ": only known words are passed on");
+  }
+  asked(); reply = () => ({ ok: true });
+  const focused = h.winFocusCalls(); await h.api.trigger("export-chat", "socket"); await h.api.trigger("prev-own-message", "socket");
+  ok(h.winFocusCalls() === focused + 1, "the export dialog brings the window to the front, a jump does not"); asked();
+  let n = 0; reply = (code) => (code.includes('trigger("exportChat"') ? (++n === 1 ? { ok: false, reason: "page-helper-missing" } : { ok: true }) : "installed");
+  h.frameCalls.length = 0; const again = await h.api.trigger("export-chat", "socket");
+  ok(again.ok && n === 2 && h.frameCalls.length === 2, "a page without the helper gets it and is asked once more"); asked();
+
+  // Read replies aloud: the switch is another feature's.
+  reply = (code) => (code.includes("s.notice") ? true : "installed");
+  let r = await h.api.trigger("auto-read-aloud", "socket");
+  ok(!r.ok && r.reason === "not-available" && sameJson(said(asked()), ["Read replies aloud is not available"]), "auto read: without the feature it says so");
+  let on = false, toggled = 0; globalThis.__cdbAutoReadToggle = () => { toggled++; on = !on; return Promise.resolve({ ok: true, on }); };
+  r = await h.api.trigger("auto-read-aloud", "socket"); ok(r.ok && r.on === true && sameJson(said(asked()), ["Read replies aloud: on"]), "auto read: on, and the page says it");
+  ok(h.fireBeforeInput({ type: "keyDown", control: true, alt: true, key: "r", code: "KeyR" }), "auto read: by in-app key"); await settle();
+  ok(toggled === 2 && sameJson(said(asked()), ["Read replies aloud: off"]), "auto read: off again");
+  for (const [answer, reason, text] of [[{ ok: false, reason: "locked" }, "locked", "is set in claude-desktop-extra.jsonc"], [{ ok: false, reason: "write" }, "write", "could not be changed"], [{ ok: true }, "failed", "could not be changed"], [undefined, "failed", "could not be changed"], [null, "failed", "could not be changed"]]) {
+    globalThis.__cdbAutoReadToggle = () => (answer === null ? Promise.reject(new Error("disk")) : answer);
+    r = await h.api.trigger("auto-read-aloud", "socket");
+    ok(!r.ok && r.reason === reason && sameJson(said(asked()), ["Read replies aloud " + text]), "auto read: the answer " + (answer === null ? "of a rejected promise" : JSON.stringify(answer)));
+  }
+  for (const [what, f] of [["a reason that is no text", () => ({ ok: false, reason: { toString() { throw new Error("t"); } } })], ["a throwing getter", () => ({ get ok() { throw new Error("g"); } })], ["a thrown null", () => { throw null; }]]) {
+    globalThis.__cdbAutoReadToggle = f; r = await h.api.trigger("auto-read-aloud", "socket").catch((e) => ({ rejected: String(e) }));
+    ok(r.ok === false && r.reason === "failed" && sameJson(said(asked()), ["Read replies aloud could not be changed"]), "auto read: " + what + " is a refusal");
+  }
+  globalThis.__cdbAutoReadToggle = () => ({ ok: false, reason: "a\nb" + "x".repeat(900) }); r = await h.api.trigger("auto-read-aloud", "socket");
+  ok(r.reason.startsWith("a b") && r.reason.length === 200, "auto read: a free reason is one cut line"); asked();
+  let runs = 0, finish; globalThis.__cdbAutoReadToggle = () => { runs++; return new Promise((f) => { finish = f; }); };
+  const both = [h.api.trigger("auto-read-aloud", "in-app"), h.api.trigger("auto-read-aloud", "in-app")]; await settle();
+  const during = runs; finish({ ok: true, on: true }); const pair = await Promise.all(both);
+  ok(during === 1 && runs === 1 && pair.every((x) => x.ok && x.on === true), "auto read: a second press while the switch is being made joins the first"); asked();
+  const third = h.api.trigger("auto-read-aloud", "in-app"); await settle(); finish({ ok: true, on: false }); ok((await third).on === false && runs === 2, "... and the next press switches again"); asked();
+  {
+    const real = globalThis.setTimeout; let waited = 0; // 5 s of waiting, without waiting
+    globalThis.setTimeout = (f, ms, ...a) => { if (ms === 5000) { waited++; return real(f, 20, ...a); } return real(f, ms, ...a); };
+    globalThis.__cdbAutoReadToggle = () => new Promise(() => {}); r = await Promise.race([h.api.trigger("auto-read-aloud", "socket"), new Promise((f) => real(() => f({ reason: "never" }), 1500))]);
+    globalThis.setTimeout = real;
+    ok(!r.ok && r.reason === "timeout" && waited === 1 && sameJson(said(asked()), ["Read replies aloud did not answer. Try again."]), "auto read: a switch that never answers is given up after 5 s and said so");
+    globalThis.__cdbAutoReadToggle = () => ({ ok: true, on: true }); r = await h.api.trigger("auto-read-aloud", "socket"); ok(r.ok, "... and the next press is a new one"); asked();
+  }
+  reply = () => Promise.reject(new Error("page gone")); r = await h.api.trigger("auto-read-aloud", "socket").catch((e) => ({ rejected: String(e) }));
+  ok(r.ok === true && r.on === true, "auto read: a page that cannot show the notice does not undo the answer"); asked();
+  let shown = 0; globalThis.__cdbAutoReadToggle = () => ({ ok: true, on: true });
+  reply = (code) => (code.includes("s.notice") ? ++shown > 1 : "installed");
+  r = await h.api.trigger("auto-read-aloud", "socket"); ok(r.ok && shown === 2 && asked().length === 3, "auto read: a page without our script gets it, then the notice");
+  delete globalThis.__cdbAutoReadToggle;
+  h.restoreEnv();
 }
 
 // --- 4. Headless Chromium DOM harness for js/custom_shortcuts_page.js -------
@@ -1725,14 +2019,15 @@ const CHROMIUM = findChromium();
 if (!CHROMIUM) {
   console.log("  SKIP: no chromium binary on PATH (page DOM suite skipped)");
   console.log(`\n${pass} passed, ${fail} failed`);
-  process.exit(fail ? 1 : 0);
+  process.exit(fail ? 1 : SKIP_EXIT);
 }
 
 const pageJsSource = readFileSync(PAGE_JS_PATH, "utf8");
+const kitJsSource = readFileSync(join(ROOT, "js", "chat_page_kit_page.js"), "utf8");
 const pageTmp = tempDir("cdb-cs-page-");
 writeFileSync(join(pageTmp, "custom_shortcuts_page.js"), pageJsSource, "utf8");
 
-function buildScenarioHtml(scriptBody) {
+function buildScenarioHtml(scriptBody, script = "/custom_shortcuts_page.js") {
   return `<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>Custom Shortcuts Test</title></head>
@@ -1746,7 +2041,8 @@ window.cdbExtra = {
   customShortcutsRecording: function (v) { window.__recCalls.push(v === true); return Promise.resolve({ ok: true }); }
 };
 </script>
-<script src="/custom_shortcuts_page.js"></script>
+<script src="/chat_page_kit_page.js"></script>
+<script src="${script}"></script>
 <script>
 window.__testOut = null;
 (async function () {
@@ -1769,10 +2065,26 @@ window.__testOut = null;
 </html>`;
 }
 
+let oldPageJsSource = "";
 const server = http.createServer((req, res) => {
+  if (req.url === "/extra_settings_page.js") {
+    res.writeHead(200, { "Content-Type": "application/javascript" });
+    res.end(readFileSync(join(ROOT, "js", "extra_settings_page.js")));
+    return;
+  }
   if (req.url === "/custom_shortcuts_page.js") {
     res.writeHead(200, { "Content-Type": "application/javascript" });
     res.end(pageJsSource);
+    return;
+  }
+  if (req.url === "/custom_shortcuts_page_old.js") {
+    res.writeHead(200, { "Content-Type": "application/javascript" });
+    res.end(oldPageJsSource);
+    return;
+  }
+  if (req.url === "/chat_page_kit_page.js") {
+    res.writeHead(200, { "Content-Type": "application/javascript" });
+    res.end(kitJsSource);
     return;
   }
   const f = join(pageTmp, req.url.replace(/^\/+/, ""));
@@ -1845,7 +2157,7 @@ try {
     console.log("  SKIP: headless Chromium failed preflight here");
     server.close();
     console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
+    process.exit(fail ? 1 : SKIP_EXIT);
   }
 
   // Scenario A: Read Aloud (hydrated completed, ignores streaming, toggles playing, deferred hydrate preserves focus)
@@ -2094,11 +2406,332 @@ try {
     document.getElementById("liveCopy").addEventListener("click", () => { liveCopy++; });
     const r14 = await window.__cdbCustomShortcuts.trigger("readAloud");
     tOk(!r14.ok && r14.reason === "streaming" && liveCopy === 0, "streaming_multi_row_turn_only_waits");
-  `), 3000);
+  `), 15000); // a control that never comes is waited for (1.2 s each)
   ok(!resA2.__error, "Read Aloud Code tab scenarios ran without error", resA2.__error);
   for (const [k, v] of Object.entries(resA2)) {
     if (k !== "__error") ok(v === true, "Read Aloud (Code tab): " + k);
   }
+
+  // Scenario A3: every state the Read aloud shortcut can meet, and what the script before
+  // the shared helper (master 59d84736) answered. "was" is recorded from a run of that
+  // script on these same pages: CDB_OLD_SHORTCUTS_PAGE=<its file> repeats the run. A row
+  // that differs says why. An answer is "ok | detail or reason | what was clicked | notice".
+  // Shapes: baseline/CHAT_FEATURES_ANCHORS.md. A click moves a control on as upstream's
+  // player does; a control refused by a voice call only counts the click.
+  const DEFECT_WRITING = "defect: a reply that is being written was read";
+  const DEFECT_CALL = "defect: success reported during a voice call";
+  const STATES = [
+    { name: "Chat, newest idle",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"idle\")))",
+      was: "ok | clicked:playing | a | -" },
+    { name: "Chat, playing",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"playing\")) + row(\"b\", \"false\", chat(\"b\", \"idle\")))",
+      was: "ok | toggled-active:playing | a | -" },
+    { name: "Chat, loading",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"loading\")))",
+      was: "ok | toggled-active:loading | a | -" },
+    { name: "Chat, paused",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"paused\")))",
+      was: "ok | clicked:playing | a | -" },
+    { name: "Chat, classic: the only reply is being written and shows its button",
+      page: "root.innerHTML = feed(row(\"a\", \"true\", chat(\"a\", \"idle\")))",
+      was: "ok | clicked:playing | a | -", now: "no | streaming | - | Wait for Claude to finish responding", why: DEFECT_WRITING },
+    { name: "Chat, classic: a reply is being written after a finished one",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"idle\")) + row(\"b\", \"true\", chat(\"b\", \"idle\")))",
+      was: "ok | clicked:playing | b | -", now: "ok | clicked:playing | a | -", why: DEFECT_WRITING },
+    { name: "Chat, classic: nothing written yet (data-busy only)",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"idle\")) + row(\"b\", null, chat(\"b\", \"idle\"))); root.querySelector('[data-turn-key=\"b\"]').setAttribute(\"data-busy\", \"\")",
+      was: "ok | clicked:playing | b | -", now: "ok | clicked:playing | a | -", why: DEFECT_WRITING },
+    { name: "Chat, hub: a reply is being written after a finished one",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"idle\")) + row(\"b\", \"true\"))",
+      was: "ok | clicked:playing | a | -" },
+    { name: "Chat, hub: the only reply is being written",
+      page: "root.innerHTML = feed(row(\"a\", \"true\"))",
+      was: "no | streaming | - | Wait for Claude to finish responding" },
+    { name: "Chat, voice call",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"idle\", 'aria-disabled=\"true\"')))",
+      was: "ok | clicked:idle | a | -", now: "no | voice-call | - | Read Aloud is not available during a voice call", why: DEFECT_CALL },
+    { name: "Chat, no reply",
+      page: "root.innerHTML = feed(\"\")",
+      was: "no | no-message | - | No Claude reply to read aloud in this view" },
+    { name: "Chat, older row: placeholder that a hover draws",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"\")) + row(\"b\", \"true\")); at(\"a\").addEventListener(\"pointerover\", () => later(200, () => { at(\"a\").outerHTML = chat(\"a2\", \"idle\"); }))",
+      was: "ok | clicked:idle | a | -", now: "ok | clicked:playing | a2 | -", why: "decided: a placeholder is woken, not pressed" },
+    { name: "Chat, older row: placeholder that stays",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"\")) + row(\"b\", \"true\"))",
+      was: "ok | clicked:idle | a | -", now: "no | missing-button | - | Read Aloud is not available on this message", why: "decided: a placeholder is woken, not pressed" },
+    { name: "Chat, newest: the state comes 0.8 s late",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"\"))); later(800, () => { at(\"a\").removeAttribute(\"data-press-renders-now\"); at(\"a\").dataset.state = \"idle\"; })",
+      was: "ok | clicked:idle | a | -", now: "ok | clicked:playing | a | -", why: "decided: waits for the real control" },
+    { name: "Chat, newest: the control comes 0.8 s late",
+      page: "root.innerHTML = feed(row(\"a\", \"false\")); later(800, () => { root.querySelector(\"[data-turn-key]\").insertAdjacentHTML(\"beforeend\", chat(\"a\", \"idle\")); })",
+      was: "no | missing-button | - | Read Aloud is not available on this message", now: "ok | clicked:playing | a | -", why: "decided: waits for the real control" },
+    { name: "Chat, no control at all",
+      page: "root.innerHTML = feed(row(\"a\", \"false\"))",
+      was: "no | missing-button | - | Read Aloud is not available on this message" },
+    { name: "Chat, disabled control",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"idle\", \"disabled\")))",
+      was: "no | missing-button | - | Read Aloud is not available on this message" },
+    { name: "Chat, deferred action bar",
+      page: "root.innerHTML = feed(row(\"a\", \"false\")); root.querySelector(\"[data-turn-key]\").insertAdjacentHTML(\"beforeend\", '<div data-cds=\"MessageActions\" data-deferred=\"\"><button id=\"standin\" class=\"sr-only\">s</button></div>')",
+      was: "ok | clicked-after-hydrate | standin+late | -" },
+    { name: "Chat, upstream does not start (limit, offline)",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", chat(\"a\", \"idle\"))); at(\"a\").addEventListener(\"click\", (e) => { clicks.push(\"a\"); e.stopPropagation(); })",
+      was: "ok | clicked:idle | a | -" },
+    { name: "Chat, renamed test id, English label",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", '<button id=\"x\" aria-label=\"Read aloud\">r</button>'))",
+      was: "ok | clicked:idle | x | -", now: "no | missing-button | - | Read Aloud is not available on this message", why: "decided: no guess by an English label" },
+    { name: "Chat, renamed test id, a Stop button in the bar",
+      page: "root.innerHTML = feed(row(\"a\", \"false\", '<button id=\"x\" aria-label=\"Stop\">s</button>'))",
+      was: "ok | clicked:idle | x | -", now: "no | missing-button | - | Read Aloud is not available on this message", why: "decided: no guess by an English label" },
+    { name: "Code, turn end", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\") + row(\"m\", null), code(\"m\", \"idle\"))",
+      was: "ok | clicked:playing | m | -" },
+    { name: "Code, playing", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\") + row(\"m\", null), code(\"m\", \"playing\"))",
+      was: "ok | toggled-active:playing | m | -" },
+    { name: "Code, paused", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\"), code(\"m\", \"paused\"))",
+      was: "ok | clicked:playing | m | -" },
+    { name: "Code, between two tool calls, a finished turn before", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\", code(\"m\", \"idle\")) + row(\"n\", \"false\") + row(\"n\", null), \"\")",
+      was: "no | missing-button | - | Read Aloud is not available on this message", now: "ok | clicked:playing | m | -", why: "decided: the newest finished reply" },
+    { name: "Code, between two tool calls, the first turn", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"n\", \"false\") + row(\"n\", null), \"\")",
+      was: "no | missing-button | - | Read Aloud is not available on this message", now: "no | streaming | - | Wait for Claude to finish responding", why: "decided: the newest finished reply" },
+    { name: "Code, a message is being written, a finished turn before", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\", code(\"m\", \"idle\")) + row(\"n\", \"true\") + row(\"n\", null), \"\")",
+      was: "ok | clicked:playing | m | -" },
+    { name: "Code, voice call", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\"), code(\"m\", \"idle\", 'aria-disabled=\"true\"'))",
+      was: "ok | clicked:idle | m | -", now: "no | voice-call | - | Read Aloud is not available during a voice call", why: DEFECT_CALL },
+    { name: "Code, another language, component props not found", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\"), code(\"m\", \"idle\").replace(\"Read aloud\", \"Vorlesen\"))",
+      was: "ok | clicked:idle | m | -", now: "ok | clicked:unknown | m | -", why: "the state is not known: pressed because the user asked, and said so" },
+    { name: "Code, scrolled up: the outlet is known to hold the newest reply", path: "/epitaxy/local_1",
+      page: "root.innerHTML = away(row(\"old\", \"false\", code(\"old\", \"idle\")), code(\"tail\", \"idle\")); turnOn(\"tail\", { isTurnTail: true, isLast: true })",
+      was: "ok | clicked:playing | old | -", now: "ok | clicked:playing | tail | -", why: "decided: the latest reply's own control, never an older one's" },
+    { name: "Code, scrolled up: the outlet does not tell", path: "/epitaxy/local_1",
+      page: "root.innerHTML = away(row(\"old\", \"false\", code(\"old\", \"idle\")), code(\"tail\", \"idle\")); turnOn(\"tail\", {})",
+      was: "ok | clicked:playing | old | -", now: "no | newest-not-drawn | - | Scroll down to the latest reply first", why: "decided: an older reply is not read in its place" },
+    { name: "Code, scrolled up while a turn runs", path: "/epitaxy/local_1",
+      page: "root.innerHTML = away(row(\"old\", \"false\", code(\"old\", \"idle\")), \"\")",
+      was: "ok | clicked:playing | old | -", now: "no | newest-not-drawn | - | Scroll down to the latest reply first", why: "decided: an older reply is not read in its place" },
+    { name: "Code, turn end, the actions are not drawn yet", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\"), '<div data-message-actions=\"\"><button id=\"standin\" class=\"sr-only\">s</button></div>')",
+      was: "no | missing-button | - | Read Aloud is not available on this message", now: "ok | clicked-after-hydrate | standin+late | -", why: "decided: what stands in for the actions is woken" },
+    { name: "Code, scrolled up: no reply drawn, the outlet does not tell", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab('<div data-testid=\"transcript-row\"><div data-testid=\"user-message\">q</div></div>', code(\"tail\", \"idle\"))",
+      was: "no | no-message | - | No Claude reply to read aloud in this view", now: "no | newest-not-drawn | - | Scroll down to the latest reply first", why: "the control below the list shows that there is a reply" },
+    { name: "Code, one reply: my own message has a stand-in too", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab('<div data-testid=\"transcript-row\"><div data-testid=\"user-message\">q</div><div data-message-actions=\"\"><button id=\"mine\" class=\"sr-only\">s</button></div></div>' + row(\"m\", \"false\"), '<div data-message-actions=\"\"><button id=\"standin\" class=\"sr-only\">s</button></div>')",
+      was: "no | missing-button | - | Read Aloud is not available on this message", now: "ok | clicked-after-hydrate | standin+late | -", why: "decided: what stands in for the reply's actions is woken, never my own message's" },
+    { name: "Chat, one reply: my own message has a deferred bar", page: "root.innerHTML = feed('<div><div data-testid=\"transcript-row\"><div data-testid=\"user-message\">q</div><div data-cds=\"MessageActions\" data-deferred=\"\"><button id=\"mine\" class=\"sr-only\">s</button></div></div>' + row(\"a\", \"false\") + '</div>')",
+      was: "no | missing-button | - | Read Aloud is not available on this message" },
+    { name: "a page behind another tab plays", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\"), code(\"m\", \"idle\")) + '<div style=\"display:none\">' + feed(row(\"h\", \"false\", chat(\"h\", \"playing\"))) + \"</div>\"",
+      was: "ok | toggled-active:playing | h | -" },
+    { name: "a page behind another tab is idle", path: "/epitaxy/local_1",
+      page: "root.innerHTML = tab(row(\"m\", \"false\"), code(\"m\", \"idle\")) + '<div style=\"display:none\">' + feed(row(\"h\", \"false\", chat(\"h\", \"idle\"))) + \"</div>\"",
+      was: "ok | clicked:playing | h | -", now: "ok | clicked:playing | m | -", why: "the shared finder: only what is on screen is read" }
+  ];
+  const TABLE_HELPERS = `
+    const root = document.getElementById("root");
+    let clicks = [];
+    const NEXT = { idle: "playing", playing: "paused", paused: "playing", loading: "paused" };
+    const LABEL = { idle: "Read aloud", playing: "Pause", paused: "Resume", loading: "Loading" };
+    document.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      clicks.push(b.id);
+      if (b.id === "standin") { b.parentElement.outerHTML = '<div data-cds="MessageActions">' + (b.closest("[data-message-actions]") ? code : chat)("late", "idle") + "</div>"; return; }
+      if (b.hasAttribute("aria-disabled") || b.hasAttribute("data-press-renders-now") || !/read-aloud/.test(b.dataset.testid || "")) return;
+      const now = b.dataset.state || Object.keys(LABEL).find((k) => LABEL[k] === b.getAttribute("aria-label"));
+      const next = NEXT[now];
+      if (b.dataset.state) b.dataset.state = next;
+      b.setAttribute("aria-label", LABEL[next]);
+    });
+    const chat = (id, state, more) => '<button id="' + id + '" data-testid="action-bar-read-aloud" aria-label="' + (LABEL[state] || "Read aloud") + '" ' +
+      (state ? 'data-state="' + state + '"' : 'data-press-renders-now=""') + " " + (more || "") + ">r</button>";
+    const code = (id, state, more) => '<button id="' + id + '" data-testid="epitaxy-read-aloud" aria-label="' + LABEL[state] + '" ' + (more || "") + ">r</button>";
+    const row = (key, live, inner) => '<div data-testid="transcript-row"><div data-testid="assistant-message" data-cds="AssistantMessage" data-turn-key="' + key + '" ' +
+      (live === null ? "" : 'data-is-streaming="' + live + '"') + (live === "true" ? ' data-busy=""' : "") + ">text" + (inner ? '<div data-cds="MessageActions">' + inner + "</div>" : "") + "</div></div>";
+    const feed = (html) => '<div role="feed">' + html + "</div>" + '<div data-composer-card-holder><div data-cds="ChatComposer">c</div></div>';
+    const tab = (rows, tail) => '<div data-testid="epitaxy-virtual-transcript"><div role="feed">' + rows + '<div data-transcript-tail-turn><div data-testid="transcript-tail-actions">' + tail + "</div></div></div></div>";
+    // Upstream marks the last row of the list (data-last-message).
+    const mark = () => document.querySelectorAll("[role=feed]").forEach((f) => { if (f.closest("[data-away]")) return; const l = [...f.querySelectorAll('[data-testid="transcript-row"]')].pop(); if (l) l.setAttribute("data-last-message", "true"); });
+    const mo = new MutationObserver(mark);
+    // The end of the list is not drawn: row 3 of 20, no mark on a last row.
+    const away = (rows, tail) => '<div data-away="">' + tab(rows, tail).replace('<div data-testid="transcript-row">', '<div data-testid="transcript-row"><div role="article" data-message-position="3" data-message-count="20">').replace("</div></div><div data-transcript-tail-turn>", "</div></div></div><div data-transcript-tail-turn>") + "</div>";
+    const turnOn = (id, marks) => {
+      const top = { memoizedProps: {}, return: null, alternate: null, sibling: null }, t = { memoizedProps: { turn: { key: "newest", annotations: { code: marks } } }, return: top, sibling: null, alternate: null }, b = { memoizedProps: {}, return: t, child: null, sibling: null, alternate: null };
+      top.stateNode = { current: top }; top.child = t; t.child = b; at(id).__reactFiber$t = b;
+    };
+    const later = (ms, fn) => setTimeout(fn, ms);
+    const at = (id) => document.getElementById(id);
+  `;
+  {
+    const runTable = async (name, script) => {
+      const body = TABLE_HELPERS + STATES.map((s, i) => `
+        { mo.disconnect(); document.querySelectorAll(".cdb-sc-toast").forEach((t) => { t.textContent = ""; });
+          history.pushState({}, "", ${JSON.stringify(s.path || "/chat/x")}); root.innerHTML = ""; ${s.page}; mark(); mo.observe(root, { childList: true, subtree: true }); clicks = [];
+          const r = await window.__cdbCustomShortcuts.trigger("readAloud");
+          const toast = document.querySelector(".cdb-sc-toast");
+          results["s${i}"] = [r.ok ? "ok" : "no", r.detail || r.reason, clicks.join("+") || "-", (toast && toast.textContent) || "-"].join(" | ");
+        }`).join("\n");
+      return runChromeScenario(name, buildScenarioHtml(body, script), 60000);
+    };
+    const now = await runTable("read-aloud-table", "/custom_shortcuts_page.js");
+    ok(!now.__error, "Read aloud table ran without error", now.__error);
+    let old = null;
+    if (process.env.CDB_OLD_SHORTCUTS_PAGE) {
+      oldPageJsSource = readFileSync(process.env.CDB_OLD_SHORTCUTS_PAGE, "utf8");
+      old = await runTable("read-aloud-table-old", "/custom_shortcuts_page_old.js");
+      ok(!old.__error, "the same table with the old script ran without error", old.__error);
+    }
+    STATES.forEach((s, i) => {
+      const want = s.now || s.was;
+      ok(now["s" + i] === want, "Read aloud table: " + s.name + (s.now ? " [" + s.why + "]" : ""), (s.now ? "was: " + s.was + "   now: " : "") + now["s" + i] + (now["s" + i] === want ? "" : "   WANTED: " + want));
+      if (old) ok(old["s" + i] === s.was, "the old script on: " + s.name, old["s" + i]);
+      if (s.now) ok(!!s.why && s.now !== s.was, "a changed row says why: " + s.name);
+    });
+  }
+
+  // Scenario A3b: waking a control that is not drawn yet.
+  const resA3b = await runChromeScenario("read-aloud-wake", buildScenarioHtml(TABLE_HELPERS + `
+    const bar = (id) => '<div data-cds="MessageActions" data-deferred=""><button id="' + id + '" class="sr-only">s</button></div>';
+    const put = (key, html) => root.querySelector('[data-turn-key="' + key + '"]').insertAdjacentHTML("beforeend", html);
+    root.innerHTML = '<textarea id="ta"></textarea>' + feed(row("a", "false") + row("b", "false"));
+    put("a", bar("sa")); put("b", bar("sb")); mark();
+    at("sb").addEventListener("click", (e) => { e.target.focus(); later(100, () => { e.target.parentElement.outerHTML = '<div data-cds="MessageActions">' + chat("rb", "idle") + "</div>"; }); });
+    at("ta").focus(); clicks = [];
+    const from = performance.now(), r = await window.__cdbCustomShortcuts.trigger("readAloud"), took = performance.now() - from;
+    tOk(r.ok && clicks.join() === "sb,rb", "only_the_stand_in_of_the_newest_reply_is_touched");
+    tOk(took < 900, "the_control_is_pressed_when_it_comes_not_when_the_wait_ends");
+    tOk(document.activeElement === at("ta"), "the_focus_goes_back_to_where_it_was");
+  `), 8000);
+  for (const [k, v] of Object.entries(resA3b)) ok(v === true, "Read aloud, waking: " + k, v === true ? "" : String(v));
+
+  // Scenario A4: a double press while waiting; then the shared helper is not in the page:
+  // said plainly, nothing is pressed.
+  const resA4 = await runChromeScenario("read-aloud-no-helper", buildScenarioHtml(TABLE_HELPERS + `
+    root.innerHTML = feed(row("a", "false"));
+    later(400, () => { root.querySelector("[data-turn-key]").insertAdjacentHTML("beforeend", chat("w", "idle")); });
+    const two = await Promise.all([window.__cdbCustomShortcuts.trigger("readAloud"), window.__cdbCustomShortcuts.trigger("readAloud")]);
+    tOk(two.every((x) => x.ok) && clicks.join() === "w", "a_second_press_while_waiting_joins_the_first");
+    root.innerHTML = feed(row("a", "false", chat("a", "idle"))); clicks = [];
+    delete window.__cdbChat;
+    const r = await window.__cdbCustomShortcuts.trigger("readAloud");
+    tOk(!r.ok && r.reason === "no-helper" && !clicks.length && /not ready/.test(document.querySelector(".cdb-sc-toast").textContent) &&
+      window.__diagLines.some((l) => l.includes("chat-helper-missing")), "says_so_and_presses_nothing");
+    tOk(window.__cdbCustomShortcuts.state().chatHelper === 0, "state_names_the_missing_helper");
+  `));
+  for (const [k, v] of Object.entries(resA4)) ok(v === true, "Read aloud, waiting and without the shared helper: " + k, v === true ? "" : String(v));
+
+  // Scenario A5: own messages. A list like upstream's: only rows near the view are drawn,
+  // scrollToIndex puts a row at scroll-padding-top (45 px), and older rows that load near the
+  // top shift every index (measured in the desktop app 20.3155.2 on 2026-12-29, the
+  // flags as well).
+  const LIST = `
+    const said = () => { const t = document.querySelector(".cdb-sc-toast"); const x = t ? t.textContent : ""; if (t) t.textContent = ""; return x; };
+    let rowsNow, older, scroller, feedEl, landed, flags;
+    const hostRoot = { memoizedProps: {}, return: null, sibling: null, child: null }; hostRoot.stateNode = { current: hostRoot };
+    const yOf = (i) => rowsNow.slice(0, i).reduce((s, r) => s + r.h, 0);
+    function draw() {
+      const top = scroller.scrollTop, keep = [];
+      feedEl.style.height = yOf(rowsNow.length) + "px"; feedEl.innerHTML = "";
+      rowsNow.forEach((r, i) => {
+        const y = yOf(i); if (y + r.h < top - 100 || y > top + 400) return;
+        const d = document.createElement("div"); d.dataset.rsIndex = i; d.dataset.testid = "transcript-row"; d.id = r.id;
+        d.style.cssText = "position:absolute;left:0;right:0;top:" + y + "px;height:" + r.h + "px"; feedEl.appendChild(d);
+      });
+      scroller.scrollTop = top;
+    }
+    function chat(rows, opts) {
+      const o = opts || {};
+      history.pushState({}, "", o.path || "/chat/" + (o.id || "x")); document.getElementById("root").innerHTML =
+        '<div data-autoscroll-container id="sc" style="position:relative;height:300px;overflow:auto;scroll-padding-top:45px"><div role="feed" id="fd" style="position:relative"></div></div>';
+      scroller = document.getElementById("sc"); feedEl = document.getElementById("fd"); rowsNow = rows.slice(); older = (o.older || []).slice(); landed = []; draw();
+      const api = () => ({
+        items: rowsNow.map((r) => ({ chain: { messageUuids: r.noId ? [] : [r.id + "-0", r.id] }, lastMessage: { sender: r.s === "other" ? "human" : r.s, metadata: r.s === "other" ? { received_message: {} } : {} } })),
+        scrollToIndex: (i) => { landed.push(rowsNow[i].id); scroller.scrollTop = yOf(i) - 45; draw();
+          if (scroller.scrollTop < 600 && older.length) { const add = older.splice(-3); rowsNow = add.concat(rowsNow); scroller.scrollTop += add.reduce((s, r) => s + r.h, 0); draw(); } },
+        getHighlightElements: (i) => ({ scope: feedEl, active: i < 0 ? null : document.querySelector('[data-rs-index="' + i + '"]') })
+      });
+      hostRoot.child = o.noApi ? null : { get memoizedProps() { return { api: api() }; }, child: null, sibling: null, return: hostRoot };
+      if (o.gb) hostRoot.child = { memoizedProps: { value: { growthbook: o.gb } }, child: null, sibling: hostRoot.child, return: hostRoot };
+      document.getElementById("root").__reactContainer$t = hostRoot;
+    }
+    // The client as recorded live: getFeatures() had 5195 entries (2026-12-29).
+    const gb = (on) => ({ getFeatures: () => ({ "1": {} }), isOn: (id) => id === "2149681774" && on });
+    const flag = () => window.__cdbCustomShortcuts.upstreamJumps();
+    const talk = (n, from) => Array.from({ length: n }, (_, i) => ({ id: (i % 2 ? "a" : "h") + (i + (from || 0)), s: i % 2 ? "assistant" : "human", h: i % 2 ? 500 : 80 }));
+    const go = async (dir) => { const r = await window.__cdbCustomShortcuts.trigger(dir + "OwnMessage"); return r.ok ? landed[landed.length - 1] : r.reason; };
+    const many = async (dir, n) => { const out = []; for (let i = 0; i < n; i++) out.push(await go(dir)); return out.join(); };
+    const goTo = (y) => { scroller.scrollTop = y; draw(); };
+  `;
+  const runJump = async (name, body) => {
+    const res = await runChromeScenario(name, buildScenarioHtml(LIST + body), 8000);
+    for (const [k, v] of Object.entries(res)) ok(v === true, "Own messages: " + k, v === true ? "" : String(v));
+  };
+  await runJump("own-messages", `
+    chat(talk(8), { gb: gb(false) }); goTo(99999); said();
+    results.up = await many("prev", 5); tOk(results.up === "h6,h4,h2,h0,nothing-to-go-to" && said() === "", "from the end up, one own message at a time, quiet at the start"); delete results.up;
+    results.dn = await many("next", 4); tOk(results.dn === "h2,h4,h6,nothing-to-go-to" && said() === "", "down again, quiet at the end"); delete results.dn;
+    goTo(yOf(4) + 20); tOk(await go("prev") === "h4", "an own message that has begun to leave: back to its start first");
+    goTo(yOf(4) - 45 + 8); tOk(await go("prev") === "h2", "... but a few pixels off its place count as being there");
+    goTo(yOf(4) - 45 - 8); tOk(await go("next") === "h6", "... in both directions");
+    goTo(yOf(5) + 200); tOk(await go("prev") === "h4" && !document.getElementById("a5x"), "from the middle of a reply up to its question, which is not drawn");
+    goTo(yOf(3) + 60); tOk(await go("next") === "h4", "down to one that is not drawn");
+    const mixed = talk(8); mixed[4] = { id: "o4", s: "other", h: 80 }; chat(mixed, { gb: gb(false) }); goTo(yOf(5));
+    tOk(await go("prev") === "h2" && (goTo(yOf(3)), await go("next")) === "h6", "a message handed in from elsewhere is not mine");
+    chat(talk(6, 20), { gb: gb(false), older: talk(20) }); goTo(99999);
+    results.sh = await many("prev", 6); tOk(results.sh === "h24,h22,h20,h18,h16,h14" && rowsNow.length > 6, "older messages load on the way and shift every index: still the right ones"); delete results.sh;
+    chat(talk(7), { gb: gb(false) }); goTo(99999); tOk(await go("next") === "nothing-to-go-to" && !landed.length, "at the end, with my last message in view below the top: there is no further to go");
+    tOk(await go("prev") === "h4", "... and back goes to the one before it");
+    goTo(scroller.scrollHeight - 300 - 9); tOk(await go("next") === "nothing-to-go-to", "... a few pixels before the end count as the end");
+    const bare = talk(8); bare[4] = Object.assign({}, bare[4], { noId: true }); chat(bare, { gb: gb(false) }); goTo(yOf(5));
+    tOk(await go("prev") === "h2" && (goTo(yOf(3)), await go("next")) === "h6", "a message without an id is passed over");
+    chat([{ id: "h0", s: "human", h: 80 }], { gb: gb(false) }); tOk(await many("prev", 1) === "nothing-to-go-to" && await go("next") === "nothing-to-go-to", "a chat with one message: nothing to go to");
+    chat([], { gb: gb(false) }); tOk(await go("prev") === "nothing-to-go-to" && said() === "", "an empty list");
+    history.pushState({}, "", "/new"); document.getElementById("root").innerHTML = ""; tOk(await go("next") === "no-messages" && said() === "", "a new chat without a list: quiet");
+    chat(talk(4), { path: "/epitaxy/local_1", gb: gb(false) }); goTo(99999); tOk(await go("prev") === "not-a-chat" && said() === "Works in chats" && !landed.length, "in the Code tab: a notice, no jump");
+    chat(talk(4), { path: "/cowork/local_1", gb: gb(false) }); tOk(await go("next") === "not-a-chat" && said() === "Works in chats", "in Cowork as well");
+    tOk(!window.__diagLines.some((l) => l.includes("feature-flags")), "flags that can be read are not reported");
+  `);
+  await runJump("own-messages-flags", `
+    const w = () => window.__diagLines.filter((l) => l.includes("[cdb-shortcuts] feature-flags")).length;
+    chat(talk(6)); goTo(99999); tOk(await go("prev") === "h4" && w() === 1, "flags not found: counts as off, reported");
+    chat(talk(6), { gb: { getFeatures: () => ({ "1": {} }), isOn: () => { throw new Error("x"); } } }); goTo(99999); tOk(await go("prev") === "h4" && w() === 1, "flags that throw: counts as off, reported once");
+    chat(talk(6), { gb: { isOn: () => true } }); goTo(99999); tOk(await go("prev") === "h4", "an object that is no flag client is not asked");
+    chat(talk(6), { gb: { getFeatures: () => ({ "1": {} }), isOn: () => "yes" } }); goTo(99999); tOk(await go("prev") === "h4", "only true is on");
+    tOk(flag() === "off", "main asks: off");
+    chat(talk(6), { gb: { getFeatures: () => ({}), isOn: () => false } }); tOk(flag() === "unknown" && w() === 1, "main asks before the flags are there: unknown, not off, and nothing is reported for it");
+    chat(talk(6)); tOk(flag() === "unknown", "main asks a page without a flag client: unknown");
+    chat(talk(6), { gb: gb(true) }); tOk(flag() === "on" && said() === "", "main asks: on, without a notice");
+    chat(talk(6), { gb: gb(true) }); goTo(99999); said();
+    tOk(await go("prev") === "upstream-keys" && said() === "Claude's own jump keys are active: Alt+Up and Alt+Down" && !landed.length, "flag on: no jump, a notice");
+    tOk(await go("next") === "upstream-keys" && said() === "", "... once per page");
+    for (const p of ["/epitaxy/local_1", "/cowork/local_1", "/settings/general", "/new"]) { chat(talk(6), { path: p, gb: gb(true) }); tOk(await go("prev") === "upstream-keys" && await go("next") === "upstream-keys" && said() === "" && !landed.length, "flag on at " + p + ": steps aside there too"); }
+    chat(talk(6), { noApi: true, gb: null }); tOk(await go("prev") === "no-rows" && /could not be found/.test(said()) && await go("next") === "no-rows" && said() === "", "no row API: one quiet notice");
+    chat(talk(6), { gb: gb(false) }); goTo(99999); const kit = window.__cdbChat; delete window.__cdbChat;
+    window.__cdbChat = Object.assign({}, kit, { version: 8 }); tOk(flag() === "unknown", "an older helper cannot tell main");
+    tOk(await go("prev") === "no-helper" && /not ready/.test(said()) && (await window.__cdbCustomShortcuts.trigger("readAloud")).reason === "no-helper", "an older helper counts as none"); said(); delete window.__cdbChat;
+    tOk(await go("prev") === "no-helper" && /not ready/.test(said()) && (await window.__cdbCustomShortcuts.trigger("exportChat")).reason === "no-helper" && /not ready/.test(said()), "without the shared helper: said so, nothing done");
+  `);
+  await runJump("export-chat", `
+    const run = () => window.__cdbCustomShortcuts.trigger("exportChat"), OFF = "Export a chat is switched off (Settings > Extra > Community > Chat)";
+    let r = await run(); tOk(!r.ok && r.reason === "off" && said() === OFF, "export: the feature is off");
+    let open = 0, result = { opened: true };
+    window.__cdbChat.define("chat-export", { start: () => {}, stop: () => {}, commands: { open: () => { open++; if (result === "throw") throw new Error("x"); return result; } } });
+    r = await run(); tOk(r.reason === "off" && !open && said() === OFF, "export: there but switched off");
+    if (document.readyState === "loading") await new Promise((f) => document.addEventListener("DOMContentLoaded", f));
+    window.__cdbChat.apply("chat-export", {});
+    for (const p of ["/chat/x", "/epitaxy/local_1"]) { history.pushState({}, "", p); r = await run(); tOk(r.ok && said() === "", "export: asks the feature, on " + p); }
+    result = { opened: false, reason: "no-chat" }; r = await run(); tOk(!r.ok && r.reason === "no-chat" && said() === "", "export: no chat on screen: the feature says it itself");
+    result = "throw"; r = await run(); tOk(!r.ok && r.reason === "failed" && said() === "Export a chat did not open", "export: a failure is said");
+    tOk(window.__cdbCustomShortcuts.notice("<b>x</b>") === true && said() === "<b>x</b>", "a notice from the main process is plain text");
+  `);
 
   // Scenario B: Voice Mode (OR direct, qR active fiber onEnd, xR Phone item, /code guard, Settings close, recorder focusin)
   const resB = await runChromeScenario("voice-mode", buildScenarioHtml(`
@@ -2270,12 +2903,154 @@ try {
   for (const [k, v] of Object.entries(resD)) {
     if (k !== "__error") ok(v === true, "Send Now: " + k);
   }
+
+  // Scenario E: the Custom Shortcuts page. A press on another field blurs the one with
+  // the refusal; the message may only go once the press is over, or the page moves
+  // under the pointer and the click is lost. Events are sent the way Chromium does.
+  const navRow = (l) => `<li><button><span data-cds="Icon">x</span><span>${l}</span></button></li>`;
+  const resE = await runChromeScenario("refusal-click", `<!doctype html><html><head><meta charset="utf-8">
+    <style>${readFileSync(join(ROOT, "js", "extra_settings_page.css"), "utf8")}</style></head><body>
+    <div role="dialog"><nav aria-label="Settings"><div>
+      <div>Settings</div><ul>${["General", "Account", "Usage", "Cowork"].map(navRow).join("")}</ul>
+      <div>Desktop app</div><ul>${["Extensions", "Developer"].map(navRow).join("")}</ul></div></nav>
+      <div style="width:700px"><div style="overflow:auto;height:600px">upstream</div></div></div>
+    <script>
+      const act = (id, title, accelerator) => ({ id, slug: id, title, description: "d", accelerator, scope: "app", locked: false });
+      const state = { ok: true, enabled: true, actions: [act("one", "One", ""), act("two", "Two", "Ctrl+Alt+2"), act("three", "Three", "")], holdKeys: null, session: {} };
+      window.claudeAppBindings = {};
+      window.cdbExtra = { flagsCatalog: async () => ({ ok: true, entries: [] }), customShortcutsRead: async () => state,
+        customShortcutsRecording: async () => ({ ok: true }), customShortcutsBind: async () => ({ ok: false, error: "F8 is taken" }) };
+    </script>
+    <script src="/extra_settings_page.js"></script>
+    <script>
+    (async function () {
+      const results = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const tOk = (c, name) => { results[name] = !!c; };
+      try {
+        await sleep(100);
+        window.__cdbExtraOpen("shortcuts");
+        await sleep(100);
+        const pills = [...document.querySelectorAll(".cdbx-sc-pill")];
+        const msg = pills[0].closest(".cdbx-row").querySelector(".cdbx-sc-err");
+        const shown = () => msg.style.display !== "none" && msg.textContent === "F8 is taken";
+        const mouse = (el, type) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+        const refuse = async () => {
+          pills[0].click();
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", code: "F8", bubbles: true }));
+          await sleep(20);
+        };
+        await refuse();
+        tOk(shown(), "a_refused_key_shows_its_message");
+        const top = pills[2].getBoundingClientRect().top;
+        mouse(pills[2], "mousedown");
+        pills[2].focus({ preventScroll: true });
+        tOk(shown() && pills[2].getBoundingClientRect().top === top, "pressing_another_field_does_not_move_it");
+        mouse(pills[2], "mouseup");
+        mouse(pills[2], "click");
+        tOk(!shown() && pills[2].classList.contains("cdbx-sc-recording") && !pills[0].classList.contains("cdbx-sc-recording"), "one_click_records_there_and_the_message_goes");
+        await refuse();
+        pills[0].blur();
+        tOk(!shown(), "leaving_without_the_mouse_hides_it_at_once");
+      } catch (e) { results.__error = String((e && e.stack) || e); }
+      const pre = document.createElement("pre");
+      pre.id = "__out";
+      pre.textContent = JSON.stringify(results);
+      document.body.appendChild(pre);
+    })();
+    </script></body></html>`, 2500);
+  ok(!resE.__error && Object.keys(resE).length === 4, "Custom Shortcuts page scenario ran without error", resE.__error);
+  for (const [k, v] of Object.entries(resE)) {
+    if (k !== "__error") ok(v === true, "Custom Shortcuts page: " + k);
+  }
+
+  // Scenario F: the Quick write key rows. A refusal goes when its field is left, and
+  // the page stays where it is when a key is stored or reset.
+  const resF = await runChromeScenario("hold-rows", `<!doctype html><html><head><meta charset="utf-8">
+    <style>${readFileSync(join(ROOT, "js", "extra_settings_page.css"), "utf8")}</style></head><body>
+    <div role="dialog"><nav aria-label="Settings"><div>
+      <div>Settings</div><ul>${["General", "Account", "Usage", "Cowork"].map(navRow).join("")}</ul>
+      <div>Desktop app</div><ul>${["Extensions", "Developer"].map(navRow).join("")}</ul></div></nav>
+      <div style="width:700px;height:300px;display:flex;flex-direction:column"><div style="overflow:auto;height:300px">upstream</div></div></div>
+    <script>
+      const act = (id) => ({ id, slug: id, title: id, description: "d", accelerator: "", scope: "app", locked: false });
+      const hold = (id, title, key, error) => ({ id, title, key, error: error || "", note: "n", editable: true, isDefault: false, canReset: true });
+      const holdKeys = { provider: "extra", editable: true, looked: true, line: "", rows: [hold("dictate", "Dictate", "F8"), hold("talk", "Speak", "F9"), hold("card", "Type", "F7", "Taken elsewhere.")] };
+      const state = { ok: true, enabled: true, actions: ["a", "b", "c", "d"].map(act), holdKeys, session: {} };
+      window.claudeAppBindings = {};
+      window.cdbExtra = { flagsCatalog: async () => ({ ok: true, entries: [] }), customShortcutsRead: async () => state,
+        customShortcutsRecording: async () => ({ ok: true }),
+        customShortcutsHoldBind: async (id, key) => key === "F9" ? { ok: false, error: "F9 is already the key for Speak." } : state };
+    </script>
+    <script src="/extra_settings_page.js"></script>
+    <script>
+    (async function () {
+      const results = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const tOk = (c, name) => { results[name] = !!c; };
+      try {
+        await sleep(100);
+        window.__cdbExtraOpen("shortcuts");
+        await sleep(100);
+        const scroller = document.querySelector(".cdbx-panel .cdbx-scroll");
+        const row = (id) => document.querySelector('[data-sc-action="hold-' + id + '"]');
+        const pill = (id) => row(id).querySelector(".cdbx-sc-pill");
+        const msg = (id) => document.getElementById("cdbx-sc-hold-err-" + id);
+        const shown = (id) => msg(id).style.display !== "none" ? msg(id).textContent : "";
+        const mouse = (el, type) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+        const press = async (key) => {
+          for (const type of ["keydown", "keyup"]) document.dispatchEvent(new KeyboardEvent(type, { key, code: key, bubbles: true }));
+          await sleep(20);
+        };
+        const refuse = async (id) => { pill(id).click(); await press("F9"); };
+        await refuse("dictate");
+        const top = pill("card").getBoundingClientRect().top;
+        mouse(pill("card"), "mousedown");
+        pill("card").focus({ preventScroll: true });
+        tOk(shown("dictate") && pill("card").getBoundingClientRect().top === top, "a_refusal_stays_while_the_button_is_down");
+        mouse(pill("card"), "mouseup");
+        mouse(pill("card"), "click");
+        tOk(!shown("dictate") && !pill("dictate").classList.contains("cdbx-sc-bad") && pill("card").classList.contains("cdbx-sc-recording"), "and_goes_after_one_click_on_another_row");
+        await press("Escape");
+        pill("card").blur();
+        tOk(shown("card") === "Taken elsewhere." && pill("card").classList.contains("cdbx-sc-bad"), "a_standing_error_of_the_row_comes_back");
+        await refuse("dictate");
+        await press("Escape");
+        pill("dictate").blur();
+        tOk(!shown("dictate"), "a_refusal_is_gone_after_escape_and_leaving");
+        const scrolled = async (fn) => {
+          scroller.scrollTop = 1e6;
+          const before = scroller.scrollTop, old = pill("talk");
+          await fn();
+          // The row stays, its field is a new one: the answer was drawn.
+          return before > 100 && pill("talk") !== old && scroller.scrollTop === before;
+        };
+        tOk(await scrolled(async () => { pill("talk").click(); await press("F10"); }), "storing_a_key_keeps_the_scroll_position");
+        tOk(await scrolled(async () => { row("talk").querySelector(".cdbx-sc-clear").click(); await sleep(20); }), "resetting_a_key_keeps_the_scroll_position");
+      } catch (e) { results.__error = String((e && e.stack) || e); }
+      const pre = document.createElement("pre");
+      pre.id = "__out";
+      pre.textContent = JSON.stringify(results);
+      document.body.appendChild(pre);
+    })();
+    </script></body></html>`, 2500);
+  ok(!resF.__error && Object.keys(resF).length === 6, "Quick write key rows page scenario ran without error", resF.__error);
+  for (const [k, v] of Object.entries(resF)) {
+    if (k !== "__error") ok(v === true, "Quick write key rows: " + k);
+  }
 } finally {
   server.close();
   for (const d of cleanupDirs) {
     try { rmSync(d, { recursive: true, force: true }); } catch {}
   }
 }
+
+// --- the settings file keeps its mode and stays a symlink (lib/settings-writer.mjs)
+await checkSettingsWriter({ label: "settings file", ok, fresh: () => {
+  const h = loadMainHarness({ sessionType: "x11", desktop: "XFCE" });
+  return { dir: h.userData, write: async () => {
+    try { return await h.ipcHandlers["cdb-shortcuts:pref-set"](h.trustedEv(), true); }
+    finally { h.restoreEnv(); }
+  } };
+} });
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

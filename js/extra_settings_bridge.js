@@ -30,6 +30,11 @@
   }
   var BAD_LEVEL = "transparency must be a number from 0 to 0.9";
 
+  // The pages with stored values of their own, and "all".
+  var RESET_KINDS = ["themes", "features", "cu", "models", "shortcuts", "flags", "all"];
+  function kindOk(v) { return typeof v === "string" && RESET_KINDS.indexOf(v) >= 0; }
+  var BAD_KIND = "unknown page";
+
   function jiraRect(r) {
     var v = r && typeof r === "object" ? r : {};
     return { x: Number(v.x), y: Number(v.y), width: Number(v.width), height: Number(v.height) };
@@ -63,6 +68,34 @@
     githubAlertsSet: function (enabled) {
       return ipcRenderer.invoke("cdb-github-alerts:set", enabled === true);
     },
+    // The chat features (issue #351). A text goes on one past its limit, so that main
+    // refuses it instead of saving half of it.
+    autoReadRead: function () {
+      return ipcRenderer.invoke("cdb-auto-read:read");
+    },
+    autoReadSet: function (enabled) {
+      return ipcRenderer.invoke("cdb-auto-read:set", enabled === true);
+    },
+    chatExportRead: function () {
+      return ipcRenderer.invoke("cdb-chat-export:read");
+    },
+    chatExportSet: function (enabled) {
+      return ipcRenderer.invoke("cdb-chat-export:set", enabled === true);
+    },
+    prefsPresetsRead: function () {
+      return ipcRenderer.invoke("cdb-prefs-presets:read");
+    },
+    prefsPresetsSet: function (enabled) {
+      return ipcRenderer.invoke("cdb-prefs-presets:set", enabled === true);
+    },
+    prefsPresetsSave: function (preset) {
+      var p = preset && typeof preset === "object" ? preset : {};
+      function cut(v, max) { return typeof v === "string" ? v.slice(0, max) : null; }
+      return ipcRenderer.invoke("cdb-prefs-presets:save", { was: cut(p.was, 400), wasText: cut(p.wasText, 65537), name: cut(p.name, 400), text: cut(p.text, 65537) });
+    },
+    prefsPresetsDelete: function (name, text) {
+      return ipcRenderer.invoke("cdb-prefs-presets:delete", typeof name === "string" ? name.slice(0, 400) : "", typeof text === "string" ? text.slice(0, 65537) : null);
+    },
     sidebarSessionsRead: function () {
       return ipcRenderer.invoke("cdb-sidebar-sessions:read");
     },
@@ -74,6 +107,15 @@
     },
     sidebarSessionsPinnedSet: function (pinned) {
       return ipcRenderer.invoke("cdb-sidebar-sessions:pinned-set", pinned === true);
+    },
+    modelFavoritesRead: function () {
+      return ipcRenderer.invoke("cdb-model-favorites:read");
+    },
+    modelFavoritesSet: function (enabled) {
+      return ipcRenderer.invoke("cdb-model-favorites:set", enabled === true);
+    },
+    modelFavoritesViewSet: function (view) {
+      return ipcRenderer.invoke("cdb-model-favorites:view-set", view);
     },
     systemInfoRead: function () {
       return ipcRenderer.invoke("cdb-system-info:read");
@@ -561,6 +603,13 @@
     cuStatusKvmDisable: function () {
       return ipcRenderer.invoke("cdb-cu-status:kvm-disable");
     },
+    // "Set up" on the Cowork (Linux) page. It takes nothing: main finds out what
+    // is missing and asks in a system dialog. A caller that tries to name a part
+    // is refused here, it does not know what this does.
+    cuStatusSetup: function () {
+      if (arguments.length) return Promise.resolve({ ok: false, code: "bad-call", error: "setup takes no argument" });
+      return ipcRenderer.invoke("cdb-cu-status:setup");
+    },
     // The Cowork header icon's facts (device key, local VM): files only, cached.
     cuStatusIcon: function () {
       return ipcRenderer.invoke("cdb-cu-status:icon");
@@ -603,6 +652,18 @@
     // an arbitrary file.
     reveal: function (name, how) {
       return ipcRenderer.invoke("cdb-extra:reveal", String(name), String(how || "open"));
+    },
+
+    // Reset of one page or of all: the preview answers what is set and a token,
+    // the reset takes the same page and that token, nothing else.
+    resetPreview: function (kind) {
+      if (!kindOk(kind)) return Promise.resolve({ ok: false, error: BAD_KIND });
+      return ipcRenderer.invoke("cdb-extra:reset-preview", kind);
+    },
+    resetApply: function (kind, token) {
+      if (!kindOk(kind)) return Promise.resolve({ ok: false, error: BAD_KIND });
+      if (typeof token !== "string" || !/^[0-9a-f]{32}$/.test(token)) return Promise.resolve({ ok: false, error: "preview first" });
+      return ipcRenderer.invoke("cdb-extra:reset", kind, token);
     },
 
     // Resolved config file paths, shown in both panels.

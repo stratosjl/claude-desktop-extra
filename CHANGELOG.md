@@ -4,6 +4,75 @@ All notable changes to the claude-desktop-extra packages will be documented in t
 
 ## 2026-12-30
 
+### Fixes around the Extra settings
+
+- **Commands shown in a named profile carry `--profile=NAME`** on the Custom Shortcuts page, so they no longer act on the default profile.
+- **Reset backups are never removed out of order,** also when several resets fall within one second.
+- **The keyboard focus stays on a switch while it saves,** and follows the inference provider on the Deployment page to its new place.
+- **An old `claude-desktop-bin.json[c]` that is a symbolic link stays one** when it is taken over under the new name, so a dotfiles setup keeps working.
+- **Cowork (Linux):** after **Disable**, the page says that a device event can give the access back until the computer restarts, and **Set up** reports success only once the rows show it.
+- **`claude-desktop --diagnose`** names the missing variable when Quick write does not recognize sway, Hyprland or niri.
+
+### Upstream v20.10192.1
+
+- **Covers v20.10192.0 and v20.10192.1**, which Anthropic published a day apart. v20.10192.1 only changes Anthropic's question "Allow Claude access to this computer" for cloud tasks: **Never allow** replaces **Don't allow**, the hint names **Not now**, and the reminder for scheduled tasks only appears while one of them is waiting for this computer.
+- **Patches re-fitted** for the new build: Computer Use, Quick write on Wayland, Custom Shortcuts, custom models, the non-Anthropic model switch, Auto-fix author, the Jira tracker, the session-start dialog, the profile name in the window title, "Update available" and the sign-in handler of built-in connectors. Anthropic's build tool now writes a function passed as an argument without extra parentheses and a line break in a text as a real one, which is what moved; no behavior of this package changed.
+- **Fixed by Anthropic on Linux:** sign-ins to third-party providers and to connectors are no longer refused when the system keyring is missing or locked. They last until you quit Claude; a keyring is still needed to keep them over a restart.
+- **Extra -> Deployment** lists seven new managed-settings keys: `deniedModels`, `builtinBrowserSignInCodesEnabled`, `incognitoChatsEnabled`, `locationMetadataEnabled`, `rateChatsEnabled`, and `autoModeByDefault` and `speechVocabulary`, which only a self-hosted session host reads. `managedProjects` and `mcpAppWidgetsEnabled` ("Interactive content") are no longer marked as self-hosted only.
+- **An organization's `deniedModels` list is applied before the non-Anthropic model switch** and is not changed by it.
+- **GrowthBook catalog** in the `.jsonc` template: 1,753 flags (14 new, 18 gone).
+- **New from Anthropic, same on Linux as elsewhere:** the GitHub connector can sign in with your GitHub CLI account, the Code tab shows summaries of pull request events, and a third-party deployment can offer fast mode in the Code tab.
+- **Not on native Wayland (Anthropic's choice):** cover pictures of artifacts, now also on artifact pages that show your other artifacts. X11 and XWayland show them.
+
+### Settings -> Extra: pages that read at a glance (#410)
+
+- **One layout on every page:** a search box, sections with a count, one short sentence per setting with limits and warnings under **Details**, and a footer that opens the files the page saves to. The pages are named like the entries in the sidebar: Themes, Community, Cowork (Linux), Computer Use, Models, Custom Shortcuts, Anthropic, Deployment.
+- **Far less text on screen:** Community shows about 700 words, the new chat features below included, where it showed about 1,300, Computer Use about 255 instead of 700, Models about 205 instead of 575, and Anthropic 66 instead of about 34,800. Cowork (Linux), with a permission missing, shows about 115 words instead of 430.
+- **The pages mount correctly in the tab layout** the Settings dialog uses in a window about 700 to 760 px wide.
+- **Form fields are visible under every theme.**
+- **Models says up front that custom models do not work in 3P mode,** and the switch cannot be turned on there.
+- **Claude default** is the first theme card under **Stock**; typing `claude`, `default` or `reset` finds it.
+
+### Chat features (#351)
+
+- **New Chat group in Settings -> Extra -> Community** with three switches, all off by default and live. The frosted message input, its input-field option, the GitHub alert callouts and their icons moved into it.
+- **Read replies aloud:** each reply in Chat and Code that ends normally is read once with Anthropic's own Read aloud, also when you have scrolled away or the window is in the background. Stopped, refused and failed replies stay silent, as does everything during a dictation. Each reading counts against Anthropic's Read aloud limit ([docs](docs/auto-read-aloud.md)).
+- **Export a chat:** **Export chat** in a chat's title menu saves it as Markdown, HTML or JSON, on request with all versions, thinking and tool calls. It only reads the chat ([docs](docs/chat-export.md)).
+- **Instruction presets:** save several texts for **Instructions for Claude** and switch between them from a menu beside that field. The change applies to your account, so on all devices ([docs](docs/instruction-presets.md)).
+- **Not covered:** Cowork replies and sessions, pop-out windows and third-party (3P) mode.
+- **Four new Custom Shortcuts actions,** without a key until you set one: Previous own message (`--trigger-shortcut prev-own-message`), Next own message (`next-own-message`), Export chat (`export-chat`) and Read replies aloud on/off (`auto-read-aloud`) ([docs](docs/custom-shortcuts.md)).
+- **The Read aloud shortcut picks the right reply:** the newest finished one, never one that is still being written. In the Code tab it also finds the button below the transcript.
+
+### Reset the Extra settings
+
+- **Reset this page** and **Reset all Extra settings** in the page footers return settings to their defaults, values written by hand into `claude-desktop-extra.jsonc` included (comments stay). A system dialog lists what goes, and a copy of the old files is kept in `extra-backups/` in the settings folder (five newest).
+- **Kept:** API keys and model providers, Jira credentials and saved queries, your instruction presets, your own themes, TPM and KVM access, screen-sharing permissions and the third-party deployment files.
+- **`claude-desktop --reset-extra [--profile=NAME]`** does it from a terminal when a theme or custom CSS makes the window unusable. It moves both settings files into a backup folder of its own (`..._terminal`), which the app never deletes, and starts from empty ones ([details](docs/command-line.md#resetting-the-extra-settings)).
+
+### Cowork: one "Set up" button
+
+- **One button, one password.** Settings -> Extra -> Cowork (Linux) -> **Set up** lists what is missing (TPM access for cloud tasks, KVM access for the local VM) and its risk, then asks for an administrator password once. Where a button cannot work (AppImage, NixOS, container, no polkit agent, remote login) the page shows the command or option instead; the single actions and **Disable** are under **Manual setup and details**. In 3P mode the page says that tasks still run without the VM, but without a shell ([docs](docs/cowork.md#the-set-up-button)).
+- **TPM advice corrected.** Do not set a TPM owner password: Claude's device key can stop working after the next start, and an owner password does not prevent clearing. The commands printed earlier (`tpm2_changeauth -c lockout` / `-c owner` without a value) set no password at all. To stop other programs from clearing the TPM, set a lockout password and keep it safe: `sudo tpm2_changeauth -c lockout YOUR_PASSWORD`.
+- **Disable** removes the access at once, on current systemd too, unless another udev rule grants it; when udev cannot tell, the page says that the access can last until the computer restarts. The commands to undo it by hand (AppImage, container) now end the access at once too.
+- **A TPM owner password is named as the cause of a failing device key** by the **Device key (TPM)** row and by `claude-desktop --diagnose`, with the command that removes it, however long Claude has been running.
+- **Fedora Atomic** (Silverblue, Kinoite, Bazzite): the page and the "Cowork requires QEMU" popup show `rpm-ostree install --idempotent --allow-inactive ...`.
+
+### Settings files keep their permissions and links
+
+- **A save keeps the file's permissions,** so a private `claude-desktop-extra.json` stays private, and so does its `.cdb-bak` copy.
+- **Text you stored in the settings file is kept as written** when another setting is saved, also when it contains `,]` or `,}`.
+- **A symlinked settings file stays a symlink;** the target is written. When the target cannot be written (a read-only Nix store or dotfiles checkout), the save fails with a message and the link stays.
+- **Custom Shortcuts:** a key written by hand as plain text in the settings file is kept when another key is changed in Settings.
+
+### For packagers
+
+- **Two new files in `resources/linux-udev/`:** the helper `cdb-cowork-access` and its polkit action `io.github.patrickjaja.claude-desktop-extra.cowork-access.policy`, to install like the two existing ones. Where the policy is not installed, the Cowork page uses the two existing actions, one password each.
+
+### Custom Shortcuts: Quick write key rows
+
+- **While Quick write's helper has not answered, a key row says "Not known yet"** instead of naming a key of Anthropic's menus as the default. A helper that cannot be started is named as the reason, with `claude-desktop --diagnose`, and after Quick write gave up on its helper a line says so and what to do.
+- **A click on another field while a refusal message is showing is no longer lost.** A refusal under a key row goes away when you leave the field, and the page keeps its place after a key is stored or reset.
+
 ### Quick write on niri (thanks @kevclark, #417)
 
 - **This package's Quick write runs on niri 26.12 or newer,** with Dictate, Speak and Type. One setup step: an `include` line in your niri configuration, which the panel shows ([details](docs/quick-write.md#quick-write-on-niri)).
@@ -18,6 +87,12 @@ All notable changes to the claude-desktop-extra packages will be documented in t
 - **`claude-desktop --diagnose` has a "Quick write microphone" line** for the library and the sound service, and lists what is missing under "Problems found" when Dictate anywhere is on ([troubleshooting](docs/troubleshooting.md#quick-write-says-microphone-unavailable)).
 - **On NixOS, `claude-desktop --diagnose` and `--reset-screen-sharing` no longer print "compgen: command not found".** A bridge that exists only through a `*_BRIDGE_BIN` variable is listed by them again.
 - **A build stops when Anthropic's audio module starts or stops opening a library at run time,** so it gets a packaging decision before a release.
+
+### Model favorites on the Code tab (thanks @Spider19996, #421)
+
+- **Switch the model with one click:** a button per favorite model above the message input, next to the model button or in a movable panel. Switch: Settings -> Extra -> Community -> Code -> **Model favorites**, off by default ([details](docs/model-favorites.md)).
+- **Your own list:** it starts with the newest Opus, Sonnet, Fable and Haiku. Under **Configure**, show all models or build a list in your order, with a fixed effort per entry, "latest" entries that follow the newest model of a family, effort levels, Ultracode, dividers and line breaks.
+- **A click is the same as a pick in Claude's own model menu:** the model becomes the default for new sessions, and an effort is saved as the default where Claude's menu would save it too (not Max, and not in a session that runs another model than your default). In a running session Claude may ask "Switch model?" first; a fixed effort follows once you confirm.
 
 ## 2026-12-29
 

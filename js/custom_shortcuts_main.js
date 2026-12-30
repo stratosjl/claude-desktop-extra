@@ -11,7 +11,7 @@
  *     Wayland sessions with org.freedesktop.portal.GlobalShortcuts); on KDE
  *     Plasma Wayland the keys come straight from kglobalaccel instead.
  *   - Sender-guarded cdb-shortcuts:* IPCs for Settings -> Extra -> Custom
- *     Shortcuts and the Community Features switch.
+ *     Shortcuts and the Community switch.
  *   - The Quick write hold keys of this package's version (customShortcuts.holdKeys):
  *     stored, checked and shown here, taken by the helper of
  *     js/quick_write_wayland.js. They are never registered as shortcuts, and the
@@ -52,28 +52,28 @@
       id: "voiceMode",
       slug: "voice-mode",
       title: "Voice mode in current chat",
-      description: "Open or exit Voice mode in the chat you have open.",
+      description: "Starts or ends Voice mode in the chat you have open.",
       focusWindow: true
     },
     {
       id: "newVoiceChat",
       slug: "new-voice-chat",
       title: "New voice chat",
-      description: "Open a new chat thread and start Voice mode immediately.",
+      description: "Opens a new chat and starts Voice mode.",
       focusWindow: true
     },
     {
       id: "readAloud",
       slug: "read-aloud",
       title: "Read aloud latest reply",
-      description: "Start, pause, or resume Read Aloud on Claude's newest reply.",
+      description: "Starts, pauses or resumes reading Claude's newest reply aloud.",
       focusWindow: false
     },
     {
       id: "sendNow",
       slug: "send-now",
       title: "Send queued message now",
-      description: "Click \"Send now\" on a queued message so Claude reads it immediately instead of waiting for the current turn.",
+      description: "Lets Claude read a waiting message at once instead of after the current turn.",
       focusWindow: false
     },
     {
@@ -82,9 +82,7 @@
       id: "cancelQuickWrite",
       slug: "cancel-quick-write",
       title: "Cancel Quick write",
-      description: "Cancel a running Quick write: nothing is typed. For when another app takes Escape. " +
-        "Global only, and the key is held all the time, not only while you dictate. " +
-        "It works while you hold the Quick write key, after you let go, and with a card open.",
+      description: "Stops a running Quick write without typing anything.",
       focusWindow: false,
       globalOnly: true,
       exampleKey: "Q"
@@ -95,14 +93,63 @@
       id: "stopComputerUse",
       slug: "stop-computer-use",
       title: "Stop Computer Use",
-      description: "Stop Computer Use while Claude is working, like Escape does. For desktops where Escape does not stop it, " +
-        "for example GNOME and niri, or when you want another key. " +
-        "Global only, and the key is held all the time, not only while Claude works.",
+      description: "Stops Claude while it uses the computer, like Escape does.",
       focusWindow: false,
       globalOnly: true,
       exampleKey: "J"
+    },
+    {
+      id: "prevOwnMessage",
+      slug: "prev-own-message",
+      title: "Previous own message",
+      description: "Scrolls the open chat up to the start of the message you sent before the one on screen.",
+      focusWindow: false
+    },
+    {
+      id: "nextOwnMessage",
+      slug: "next-own-message",
+      title: "Next own message",
+      description: "Scrolls the open chat down to the start of the next message you sent.",
+      focusWindow: false
+    },
+    {
+      id: "exportChat",
+      slug: "export-chat",
+      title: "Export chat",
+      description: "Opens the export dialog for the chat on screen, once Export a chat is on under Community.",
+      focusWindow: true
+    },
+    {
+      // Runs in this process (toggleAutoRead); the page only shows the answer.
+      id: "autoReadAloud",
+      slug: "auto-read-aloud",
+      title: "Read replies aloud on/off",
+      description: "Turns reading every finished reply aloud on or off and shows which it is now.",
+      focusWindow: false
     }
   ];
+  // Need the shared chat helper in the page.
+  var WITH_HELPER = ["readAloud", "prevOwnMessage", "nextOwnMessage", "exportChat"];
+  // Jump through a chat. A held key repeats: only the first press jumps, but every repeat
+  // is taken, or the page would scroll by itself (Alt+Up and Alt+Down do).
+  var JUMPS = ["prevOwnMessage", "nextOwnMessage"];
+  // What the page may answer to the jumps and to Export chat. It is claude.ai's page: only
+  // these words are passed on, anything else is "refused".
+  var CHAT_REASONS = ["no-helper", "not-a-chat", "upstream-keys", "no-messages", "no-rows", "nothing-to-go-to",
+    "not-loaded", "failed", "off", "unknown-command", "no-chat", "two-chats", "page-helper-missing"];
+  // Anthropic has jump keys of its own on these two, behind a feature flag. A jump of ours
+  // that is bound to one of them takes the key from the page only once the page has said
+  // that the flag is off (askUpstreamJumps). On any other key ours takes nothing from
+  // Anthropic: there the page itself refuses the jump and says why.
+  var UPSTREAM_JUMP_KEYS = ["Alt+Up", "Alt+Down"];
+  // When the page is asked, in ms after the page script went in, until it can tell: its
+  // flags come some time after the page. Main asks because its timers also run while the
+  // window is hidden.
+  var JUMP_ASKS = [0, 500, 1500, 3000, 6000, 12000, 24000];
+  // webContents -> "asking", "on", "off" or "lost" (no answer to the last question), for
+  // its current document.
+  var upstreamJumps = new WeakMap();
+  var docNumber = new WeakMap(); // webContents -> which document it is on, for late answers
 
   var ACTION_BY_ID = Object.create(null);
   var ACTION_BY_SLUG = Object.create(null);
@@ -626,6 +673,59 @@
     return true;
   }
 
+  // The file to write for p: a symlinked settings file (dotfiles, a Nix store)
+  // is written through and stays a link. Throws when that target cannot be written.
+  // realpathSync.native resolves as the kernel does, "dir-link/.." included.
+  function writeTarget(p) {
+    var st;
+    try { st = _fs.lstatSync(p); } catch (e) { if (e.code === "ENOENT") return p; throw e; }
+    if (!st.isSymbolicLink()) return p;
+    var real;
+    try { real = _fs.realpathSync.native(p); }
+    catch (e2) {
+      if (e2.code !== "ENOENT") throw e2;
+      // Dangling: joined without normalising, and the parent must resolve.
+      var to = _fs.readlinkSync(p);
+      if (!_path.isAbsolute(to)) to = _path.dirname(p) + "/" + to;
+      return writeTarget(_fs.realpathSync.native(_path.dirname(to)) + "/" + _path.basename(to));
+    }
+    _fs.accessSync(real, _fs.constants.W_OK);
+    return real;
+  }
+  // Atomic, keeping the file's permission bits: a private file stays private.
+  // Throws, with no temp file left.
+  function writeKeeping(p, text) {
+    var real = writeTarget(p), mode = null;
+    try { mode = _fs.statSync(real).mode & 511; } catch (e) { if (e.code !== "ENOENT") mode = 384; }
+    // A .cdb-bak of an earlier version can be wider than the file: narrow it.
+    if (mode !== null) [p, real].forEach(function (f) {
+      try {
+        var has = _fs.statSync(f + ".cdb-bak").mode & 511;
+        if (has & ~mode) _fs.chmodSync(f + ".cdb-bak", has & mode);
+      } catch (e) {}
+    });
+    var tmp = real + ".cdb-tmp";
+    // A leftover keeps its mode and may be a link: always a new file.
+    try { _fs.unlinkSync(tmp); } catch (e) {}
+    try {
+      _fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx", mode: mode === null ? 438 : 384 });
+      if (mode !== null) _fs.chmodSync(tmp, mode);
+      _fs.renameSync(tmp, real);
+    } catch (e2) {
+      try { _fs.unlinkSync(tmp); } catch (e3) {}
+      throw e2;
+    }
+  }
+  // The one-time copy sits next to the real file and is never wider than it.
+  function keepOriginal(p, raw) {
+    try {
+      var real = p, mode = 384;
+      try { real = _fs.realpathSync.native(p); } catch (e) {}
+      try { mode = _fs.statSync(real).mode & 511; } catch (e) {}
+      _fs.writeFileSync(real + ".cdb-bak", raw, { flag: "wx", mode: mode });
+      _fs.chmodSync(real + ".cdb-bak", mode);
+    } catch (e2) {}
+  }
   function mutateJsonConfig(fn) {
     var p = pathFor(JSON_NAME);
     if (!p) return { ok: false, error: "no userData path" };
@@ -652,7 +752,7 @@
         return { ok: false, error: p + " must contain a JSON object; nothing was written" };
       }
       if (stripped !== raw) {
-        try { _fs.writeFileSync(p + ".cdb-bak", raw, { flag: "wx" }); } catch (e3) {}
+        keepOriginal(p, raw);
       }
     }
 
@@ -662,6 +762,16 @@
     if (!cur.bindings || typeof cur.bindings !== "object" || Array.isArray(cur.bindings)) {
       cur.bindings = {};
     }
+    // A key written by hand as plain text works (normalizeBindingSpec); give it
+    // the object form before the change and the pruning below see it.
+    Object.keys(cur.bindings).forEach(function (k) {
+      var act = lookupAction(k), raw = cur.bindings[k];
+      if (!act || typeof raw !== "string") return;
+      var p = parseAccelerator(raw);
+      if (!p.ok || p.empty) return;
+      cur.bindings[k] = { accelerator: p.canonical, scope: act.globalOnly ? "global" : "app" };
+      if (digitShifted[p.key]) cur.bindings[k].digitShifted = true;
+    });
 
     var err = fn(cur);
     if (err) return { ok: false, error: err };
@@ -681,12 +791,9 @@
     if (isDefaultStoredObj(cur)) delete cfg[PREF_KEY];
     else cfg[PREF_KEY] = cur;
 
-    var tmp = p + ".cdb-tmp";
     try {
-      _fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-      _fs.renameSync(tmp, p);
+      writeKeeping(p, JSON.stringify(cfg, null, 2) + "\n");
     } catch (e4) {
-      try { _fs.unlinkSync(tmp); } catch (e5) {}
       return { ok: false, error: "cannot write " + p + ": " + ((e4 && e4.message) || String(e4)) };
     }
     return { ok: true, path: p };
@@ -806,11 +913,11 @@
     } else if (kde.usable === true) {
       note = "Wayland (KDE Plasma) - both in-app and global shortcuts work natively.";
     } else if (portalState.available === false) {
-      note = "Wayland (" + s.desktop + ") - in-app shortcuts work; no GlobalShortcuts desktop portal here, so bind `claude-desktop --trigger-shortcut <action>` in your compositor for global hotkeys.";
+      note = "Wayland (" + s.desktop + ") - in-app shortcuts work; no GlobalShortcuts desktop portal here, so bind `claude-desktop --trigger-shortcut <action>" + profileFlag() + "` in your compositor for global hotkeys.";
     } else if (s.family === "hyprland") {
-      note = "Wayland (Hyprland) - in-app shortcuts work; global hotkeys need a `global` or `exec, claude-desktop --trigger-shortcut <action>` bind in hyprland.conf.";
+      note = "Wayland (Hyprland) - in-app shortcuts work; global hotkeys need a `global` or `exec, claude-desktop --trigger-shortcut <action>" + profileFlag() + "` bind in hyprland.conf.";
     } else if (s.family === "gnome") {
-      note = "Wayland (GNOME) - in-app shortcuts work; global portal binds require approving the system prompt once (or bind `claude-desktop --trigger-shortcut <action>` in GNOME Settings -> Keyboard).";
+      note = "Wayland (GNOME) - in-app shortcuts work; global portal binds require approving the system prompt once (or bind `claude-desktop --trigger-shortcut <action>" + profileFlag() + "` in GNOME Settings -> Keyboard).";
     } else if (s.family === "kde") {
       note = "Wayland (KDE Plasma) - in-app and GlobalShortcuts portal shortcuts work (see System Settings -> Shortcuts if Plasma prompts).";
     } else {
@@ -1434,7 +1541,59 @@
           log("page script injection failed: " + ((err && err.message) || String(err)));
         });
       }
+      askUpstreamJumps(wc);
     } catch (e) {}
+  }
+
+  function onUpstreamJumpKey(act, b) {
+    return JUMPS.indexOf(act.id) >= 0 && UPSTREAM_JUMP_KEYS.indexOf(b.parsed.canonical) >= 0;
+  }
+  // Once per document, and only when a jump of ours sits on one of Anthropic's keys: the
+  // answer costs a walk through the page's React tree.
+  function askUpstreamJumps(wc) {
+    var cfg = cachedConfig;
+    if (upstreamJumps.has(wc) || !cfg || !cfg.enabled) return;
+    if (!ACTIONS.some(function (act) { var b = cfg.bindings[act.id]; return !!b && !!b.parsed && onUpstreamJumpKey(act, b); })) return;
+    var doc = docNumber.get(wc);
+    upstreamJumps.set(wc, "asking");
+    function current() { return !wc.isDestroyed() && docNumber.get(wc) === doc && upstreamJumps.get(wc) === "asking"; }
+    function ask(n) {
+      if (!current()) return;
+      wc.executeJavaScript("(function(){var s=window.__cdbCustomShortcuts;return s&&s.upstreamJumps?s.upstreamJumps():'unknown';})()").then(null, function () {}).then(function (is) {
+        if (!current()) return;
+        if (is === "on" || is === "off") { upstreamJumps.set(wc, is); return; }
+        if (n + 1 < JUMP_ASKS.length) { setTimeout(function () { ask(n + 1); }, JUMP_ASKS[n + 1] - JUMP_ASKS[n]); return; }
+        upstreamJumps.set(wc, "lost");
+        log("the page's feature flags could not be read; its own jump keys count as off");
+      });
+    }
+    ask(0);
+  }
+  // Does this key belong to the page? Yes while the flag is on or not known yet. No once
+  // every question went unanswered: the flag was off wherever it was seen, and a moved
+  // anchor must not switch these two actions off for everybody.
+  function leftToPage(wc, act, b) {
+    if (!onUpstreamJumpKey(act, b)) return false;
+    askUpstreamJumps(wc);
+    var is = upstreamJumps.get(wc);
+    return is === "on" || is === "asking";
+  }
+
+  // The page script reads the Read aloud control through the shared chat helper
+  // (js/chat_page_kit_*.js), which goes into a page only for a feature that is on.
+  // isOn asks this module: the two config files are merged field by field here, so a
+  // .jsonc that only holds key bindings does not switch the shortcuts off.
+  var HELPER_FEATURE = "custom-shortcuts";
+  (globalThis.__cdbPageFeatureQ = globalThis.__cdbPageFeatureQ || []).push({
+    id: HELPER_FEATURE,
+    key: PREF_KEY,
+    src: "window.__cdbChat.define(\"custom-shortcuts\", { start: function () {}, stop: function () {} });",
+    isOn: function () { return readMergedConfig().enabled === true; }
+  });
+  function refreshChatHelper() {
+    var kit = globalThis.__cdbPageFeature;
+    if (kit) kit.refresh(HELPER_FEATURE);
+    else log("the shared chat helper is not in this build");
   }
 
   function injectIntoAllEligibleWebContents() {
@@ -1533,12 +1692,19 @@
     return stopAll("[custom-shortcuts] Stop Computer Use").length;
   }
 
+  // For a command the user runs: without it the command reaches the default profile.
+  // A name of another shape is not repeated.
+  function profileFlag() {
+    var name = String(process.env.CLAUDE_PROFILE || "");
+    return /^[A-Za-z0-9_-]+$/.test(name) ? " --profile=" + name : "";
+  }
+
   // How this app is started from a shell, for the commands the page shows.
   function cliCommand() {
     var cmd = "claude-desktop";
     var img = process.env.APPIMAGE;
     if (img) cmd = /^[\w@%+=:.\/-]+$/.test(img) ? img : "'" + img.replace(/'/g, "'\\''") + "'";
-    return process.env.CLAUDE_PROFILE ? cmd + " --profile=" + process.env.CLAUDE_PROFILE : cmd;
+    return cmd + profileFlag();
   }
 
   // What the desktop asks for besides a Global key, for the Global only actions.
@@ -1550,7 +1716,7 @@
       var st = null;
       try { st = globalThis.__cdbQuickWrite.status(); } catch (e) {}
       if (st && st.wayland && !st.provided && !st.upstream) {
-        return "Quick write is not available on this desktop, so this action does nothing here.";
+        return (st.helperBroken ? "Quick write's helper could not be started" : "Quick write is not available on this desktop") + ", so this action does nothing here.";
       }
     }
     var cmd = cliCommand() + " --trigger-shortcut " + act.slug;
@@ -1573,6 +1739,55 @@
       return "In XWayland mode a Global key only fires while an X11 window has the focus. Bind this command in your desktop's keyboard settings instead: " + cmd;
     }
     return "";
+  }
+
+  // Shows one line in the page. Never rejects.
+  function sayInPage(wc, text) {
+    if (!wc) return Promise.resolve();
+    var expr = "(function(){var s=window.__cdbCustomShortcuts;return !!(s&&s.notice)&&s.notice(" + JSON.stringify(text) + ");})()";
+    return wc.executeJavaScript(expr).then(function (shown) {
+      if (shown !== true) return wc.executeJavaScript(PAGE_SRC).then(function () { return wc.executeJavaScript(expr); });
+    }).then(null, function () {});
+  }
+
+  // The switch belongs to the "Read replies aloud" feature, which writes the config file:
+  // globalThis.__cdbAutoReadToggle() -> Promise of { ok: true, on } or { ok: false, reason }.
+  // Always settles. A press while the switch is still being made joins that one.
+  // The notice goes to the window with the focus, else at once to the first one.
+  var AUTO_READ_WAIT_MS = 5000;
+  var autoReadRun = null;
+  function askAutoRead(toggle) {
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve({ ok: false, reason: "timeout" }); }, AUTO_READ_WAIT_MS);
+      Promise.resolve().then(toggle).then(function (r) {
+        if (r && r.ok === true && typeof r.on === "boolean") return { ok: true, on: r.on };
+        return { ok: false, reason: String((r && r.reason) || "failed").replace(/\s+/g, " ").slice(0, 200) };
+      }).then(null, function () {
+        log("auto read toggle failed");
+        return { ok: false, reason: "failed" };
+      }).then(function (r) { clearTimeout(timer); resolve(r); });
+    });
+  }
+  function toggleAutoRead(wc) {
+    var NAME = "Read replies aloud";
+    var toggle = globalThis.__cdbAutoReadToggle;
+    if (typeof toggle !== "function") {
+      return sayInPage(wc, NAME + " is not available").then(function () {
+        return { ok: false, action: "autoReadAloud", reason: "not-available" };
+      });
+    }
+    if (!autoReadRun) {
+      autoReadRun = askAutoRead(toggle).then(function (r) { autoReadRun = null; return r; });
+    }
+    return autoReadRun.then(function (r) {
+      var text = r.ok ? NAME + ": " + (r.on ? "on" : "off")
+        : r.reason === "locked" ? NAME + " is set in claude-desktop-extra.jsonc"
+        : r.reason === "timeout" ? NAME + " did not answer. Try again."
+        : NAME + " could not be changed";
+      return sayInPage(wc, text).then(function () {
+        return r.ok ? { ok: true, action: "autoReadAloud", on: r.on } : { ok: false, action: "autoReadAloud", reason: r.reason };
+      });
+    });
   }
 
   function triggerAction(actionIdOrSlug, source, targetWc) {
@@ -1616,6 +1831,7 @@
     var wc = (targetWc && !targetWc.isDestroyed() && isEligibleUrl(targetWc.getURL() || ""))
       ? targetWc
       : findMainChatWebContents();
+    if (act.id === "autoReadAloud") return toggleAutoRead(wc);
     if (!wc) {
       log("trigger failed (" + act.id + "): no active chat webContents");
       return Promise.resolve({ ok: false, action: act.id, error: "no active Claude window" });
@@ -1645,15 +1861,29 @@
       "typeof window.__cdbCustomShortcuts.trigger==='function' ? " +
       "window.__cdbCustomShortcuts.trigger(" + JSON.stringify(act.id) + "," + callArgs + ") : " +
       "{ok:false,reason:'page-helper-missing'};})()";
+    // Some also need the shared chat helper. A page from before the switch was
+    // turned on by hand in the config file has neither; the retry then puts both in.
+    var first = WITH_HELPER.indexOf(act.id) < 0 ? expr
+      : "(function(){return window.__cdbChat ? " + expr + " : {ok:false,reason:'page-helper-missing'};})()";
 
-    return wc.executeJavaScript(expr).then(function (res) {
+    var doc = docNumber.get(wc);
+    return wc.executeJavaScript(first).then(function (res) {
       if (res && res.reason === "page-helper-missing") {
+        if (WITH_HELPER.indexOf(act.id) >= 0) refreshChatHelper();
         // Re-inject once and retry if a freshly loaded view had not finished injection yet.
         return wc.executeJavaScript(PAGE_SRC).then(function () {
           return wc.executeJavaScript(expr);
         });
       }
       return res;
+    }).then(function (res) {
+      if (JUMPS.indexOf(act.id) < 0 && act.id !== "exportChat") return res;
+      if (res && res.ok === true) return { ok: true, action: act.id };
+      var why = res && CHAT_REASONS.indexOf(res.reason) >= 0 ? res.reason : "refused";
+      // The flag went on since the page was asked. Only on the word of a jump, and not of a
+      // document that is gone.
+      if (why === "upstream-keys" && JUMPS.indexOf(act.id) >= 0 && docNumber.get(wc) === doc) upstreamJumps.set(wc, "on");
+      return { ok: false, action: act.id, reason: why };
     }).catch(function (err) {
       var msg = (err && err.message) || String(err);
       log("trigger execution failed (" + act.id + "): " + msg);
@@ -1780,15 +2010,23 @@
     var out = {
       provider: ours ? "extra" : theirs ? "anthropic" : "none", desktop: desktop, editable: ours && !!hk.classes, confirm: hk.confirm, line: "",
       asking: holdApplying || (hk.confirm && hk.asking), dirty: false, message: holdMessage, looked: !!st.caps, rows: [],
-      // Something for "Reset all" in here, also where the rows are read only.
+      // Something for "Reset this page" in here, also where the rows are read only.
       stored: HOLD_ROLES.some(function (role) { return holdStored(stored[role.id]); })
     };
     // The helper's own keys (niri), and none can be held before its step is done.
+    // The adapter gave its helper up: nothing is bound until Quick write starts anew.
+    var gaveUp = ours && enabled && st.failed === true && !(st.usable === false && st.offered === false);
     var stepFirst = ours && enabled && !!hk.classes && !hk.confirm && !!hk.defaults && !!st.caps && st.caps.keys === "none" && stepForKeys(st);
-    if (!ours && !theirs) { out.line = "Quick write is not available on this desktop." + (out.stored ? " Your own keys for other desktops are kept. Reset all shortcuts removes them." : ""); return out; }
+    if (!ours && !theirs) {
+      out.line = (st.helperBroken ? "Quick write's helper could not be started, so there are no keys to set. Run claude-desktop --diagnose" + profileFlag() + " in a terminal to see why." : "Quick write is not available on this desktop.") +
+        (out.stored ? " Your own keys " + (st.helperBroken ? "" : "for other desktops ") + "are kept. Reset this page removes them." : "");
+      return out;
+    }
     if (theirs) {
       out.line = "Anthropic's version runs here. Change its keys in " + HOLD_WHERE + "." +
         (st.choice ? " To use your own keys, switch to Claude Desktop Extra's version there." : "");
+    } else if (gaveUp) {
+      out.line = dot((/^Quick write/.test(st.reason || "") ? "" : "Quick write is off" + (st.reason ? ": " : "")) + (st.reason || "")) + " Turn Dictate anywhere off and on again, or restart Claude.";
     } else if (!hk.classes) {
       // Refused and not offered: the section that would say why is not drawn there.
       out.line = st.usable === false && st.offered === false && st.reason ? "Quick write does not work here, so its keys cannot be changed. " + dot((/^Quick write/.test(st.reason) ? "" : "Quick write is off: ") + st.reason)
@@ -1807,10 +2045,13 @@
       var defName = hk.defaults && hk.defaults[role.id];
       if (draft) label = draft.empty ? holdLabel(defName) : draft.label;
       var isOwn = r.source === "own", off = r.source === "off";
+      // Our helper has not answered: its defaults may differ from the menus' keys.
+      var unknown = ours && !st.caps && !off;
+      if (unknown) label = "Not known yet";
       var never = mine.key ? holdRefusal(mine.key) : "";
       // GNOME: no key at all is set for the mode, whatever the row names. Without a
       // refusal (Quick write was turned off and on) the helper's caps tell it.
-      var unset = ours && hk.confirm && !off && !draft && !r.bound && r.code !== "pending" && !out.asking &&
+      var unset = ours && !gaveUp && hk.confirm && !off && !draft && !r.bound && r.code !== "pending" && !out.asking &&
         (!!r.refused || (st.started === true && !!st.caps && st.caps.keys === "none"));
       if (off) { label = "Off"; notes.push("Turned off in " + HOLD_WHERE + (mine.key && !theirs && !never ? ". Your own key " + mine.key.label + " counts once it is on there." : ".")); }
       else if (draft) notes.push("Not applied yet.");
@@ -1818,6 +2059,7 @@
       else if (isOwn && hk.confirm && r.bound && mine.key && r.code !== "pending" && !(p.ok && p.name === mine.key.name)) {
         notes.push("Your key " + mine.key.label + " is not set on " + desktop + ", so " + label + " counts here. To use it here too, record it again and click Apply.");
       } else notes.push(isOwn ? "Your own key." : role.description);
+      if (unknown) notes.push("The key is shown once Quick write has started.");
       // KDE that passes no keys on, for one: the menus' keys cannot be held at all.
       var stuck = ours && !!hk.classes && !off && !draft && r.source === "dropdown" && p.ok && !p.empty && !canHold(hk, p);
       if (!off && !draft) { if (stuck) dead++; else live++; }
@@ -1830,7 +2072,7 @@
       if (ours && hk.classes && !off && !draft) {
         if (mine.bad) notes.push("\"" + mine.bad + "\" in the settings file is no key that can be held, so " + (r.key === defName || !hk.confirm ? "the default" : label) + " counts.");
         else if (mine.key && !isOwn && !stuck) notes.push("Your key " + mine.key.label + " cannot be used on " + desktop + ", so " + (r.key === defName || !hk.confirm ? "the default " : "") + label + " counts here." + (never ? " " + dot(never) : ""));
-        if (unset || stepFirst) cost = "";
+        if (unset || stepFirst || gaveUp) cost = "";
         if (cost === "taken") notes.push("Apps do not get " + label + " while Quick write is on.");
         if (cost === "alone-taken") notes.push("Apps do not see " + label.replace(" + ", " or ") + " pressed on its own while Quick write is on." + (isOwn ? "" : aloneAdvice(role, p, hk)));
         if (cost === "toggle") notes.push("Press it to start, press it again to stop.");
@@ -1860,19 +2102,25 @@
       return {
         // clash: another mode has this default as its own key. idle: nothing takes it now.
         clash: preset && r.code === "same-key", idle: preset && !enabled,
-        id: role.id, title: role.title, key: label || "Not set", isDefault: !off && !draft && !isOwn && (!r.label || r.key === defName), own: !!mine.key, draft: !!draft,
+        id: role.id, title: role.title, key: label || "Not set", isDefault: !off && !draft && !unknown && !isOwn && (!r.label || r.key === defName), own: !!mine.key, draft: !!draft,
         locked: mine.locked, editable: out.editable && !mine.locked && !out.asking,
         // Something to go back from: an own key, also one that does not count here, or
         // one picked in GNOME's window.
         canReset: !mine.locked && !out.asking && (!!draft || holdStored(mine) || (out.editable && hk.confirm && !!r.label && r.key !== defName)), note: notes.join(" "), error: error
       };
     });
-    if (dead && !live && enabled) out.line = "Quick write is off until it has a key that can be held." + (own(hk.classes, "function") ? " A function key set here works at once." : "");
+    if (dead && !live && enabled && !gaveUp) out.line = "Quick write is off until it has a key that can be held." + (own(hk.classes, "function") ? " A function key set here works at once." : "");
     return out;
   }
   var HOLD_LEFT = "You also use this key for shortcuts. Holding it longer than a moment starts Quick write; pressing another key cancels it.";
 
   // Which Quick write mode has this accelerator, "" for none.
+  // Is there a Quick write key to put back? Also what no config file shows: a change
+  // not applied yet, or a key GNOME has that is not the default.
+  function holdResettable() {
+    var h = holdState();
+    return !!h && !h.asking && (h.stored === true || h.rows.some(function (row) { return row.canReset; }));
+  }
   function holdRoleWith(accel) {
     var h = holdState(), found = "";
     if (!h || h.provider !== "extra" || !accel) return "";
@@ -1999,6 +2247,7 @@
         return null;
       });
       if (!res.ok) return res;
+      refreshChatHelper();
       if (nextEnabled) injectIntoAllEligibleWebContents();
       return afterSync(statePayload);
     },
@@ -2230,6 +2479,8 @@
     if (_app && typeof _app.on === "function") {
       _app.on("web-contents-created", function (_ev, wc) {
         wc.on("dom-ready", function () {
+          upstreamJumps.delete(wc);
+          docNumber.set(wc, (docNumber.get(wc) || 0) + 1);
           try { if (isEligibleUrl(wc.getURL() || "")) upstreamStarted(); } catch (e) {}
           var cfg = cachedConfig;
           if (!cfg || !cfg.enabled) return;
@@ -2245,6 +2496,13 @@
               var act = ACTIONS[i];
               var b = cfg.bindings[act.id];
               if (act.globalOnly || !b || !b.parsed) continue;
+              if (JUMPS.indexOf(act.id) >= 0) {
+                if (leftToPage(wc, act, b)) continue;
+                if (input.isAutoRepeat && matchesInput(b.parsed, Object.assign({}, input, { isAutoRepeat: false }))) {
+                  ev.preventDefault();
+                  return;
+                }
+              }
               if (matchesInput(b.parsed, input)) {
                 ev.preventDefault();
                 triggerAction(act.id, "in-app", wc);
@@ -2277,6 +2535,8 @@
   }
 
   globalThis.__cdbCustomShortcuts = Object.freeze({
+    // The theme picker's Ctrl+Shift+T asks: while a key is recorded it goes to the recorder.
+    isRecording: isRecording,
     trigger: function (id, src) {
       return triggerAction(id, src || "cli", null);
     },
@@ -2286,10 +2546,14 @@
     holdKeysChosen: storeChosenHoldKeys,
     // For js/extra_settings_main.js.
     holdDefaultClash: holdDefaultClash,
+    // For the page reset in js/extra_settings_main.js.
+    reset: handlers["cdb-shortcuts:reset"],
+    resettable: holdResettable,
     _parseHoldKey: parseHoldKey,
     _parseAccelerator: parseAccelerator,
     _matchesInput: matchesInput,
-    _syncGlobalShortcuts: syncGlobalShortcuts,
+    // Also what a page reset calls once the switch is gone from the files.
+    _syncGlobalShortcuts: function () { refreshChatHelper(); return syncGlobalShortcuts(); },
     _statePayload: statePayload
   });
 

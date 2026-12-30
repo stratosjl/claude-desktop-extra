@@ -1,8 +1,8 @@
 # Custom Shortcuts
 
-Assign optional, user-configurable keyboard shortcuts for **Voice mode**, **New voice chat**, **Read aloud**, **Send queued message now**, **Cancel Quick write**, and **Stop Computer Use** (issues [#350](https://github.com/patrickjaja/claude-desktop-extra/issues/350), [#352](https://github.com/patrickjaja/claude-desktop-extra/issues/352) and [#394](https://github.com/patrickjaja/claude-desktop-extra/issues/394)).
+Assign optional, user-configurable keyboard shortcuts for **Voice mode**, **New voice chat**, **Read aloud**, **Send queued message now**, **Cancel Quick write**, **Stop Computer Use**, **Previous / Next own message**, **Export chat** and **Read replies aloud on/off** (issues [#350](https://github.com/patrickjaja/claude-desktop-extra/issues/350), [#352](https://github.com/patrickjaja/claude-desktop-extra/issues/352) and [#394](https://github.com/patrickjaja/claude-desktop-extra/issues/394)).
 
-To keep upstream and custom behavior cleanly separated, this feature adds its own **Custom Shortcuts** page in **Settings → Extra → Custom Shortcuts** (placed between **Models** and **Anthropic**) plus an opt-in **Custom shortcuts** master switch in **Settings → Extra → Community Features**. Upstream's own **Settings → Desktop app** shortcuts (**Quick Entry** and **Dictation**) are left untouched.
+To keep upstream and custom behavior cleanly separated, this feature adds its own **Custom Shortcuts** page in **Settings → Extra → Custom Shortcuts** (placed between **Models** and **Anthropic**) plus an opt-in **Custom shortcuts** master switch in **Settings → Extra → Community**. Upstream's own **Settings → Desktop app** shortcuts (**Quick Entry** and **Dictation**) are left untouched.
 
 The keys you hold for [Quick write](quick-write.md) are on this page too, in a [section of their own](#quick-write-keys) that does not depend on the master switch.
 
@@ -14,10 +14,28 @@ Everything else starts **off and unbound** by default. When disabled or unbound,
 |----------|-----------|---------------------------------|----------|
 | **Voice mode in current chat** | `voiceMode` | `voice-mode` | Starts Voice mode in the focused chat view (closing Settings if open), or ends/cancels an active/connecting voice session. Shows a notice when invoked on unsupported views such as `/code` or `/cowork`. |
 | **New voice chat** | `newVoiceChat` | `new-voice-chat` | Ends any active voice session, navigates to `/new`, waits past the app's composer mistap guard, and starts Voice mode in the new thread. |
-| **Read aloud latest reply** | `readAloud` | `read-aloud` | Pauses/resumes an active Read Aloud button if one is playing/loading, otherwise starts Read Aloud on the newest completed Claude reply (hydrating deferred message actions without stealing focus from the composer). Works in Chat and in Code-tab sessions, including when a card sits between the reply and its action bar; a second press pauses it. |
+| **Read aloud latest reply** | `readAloud` | `read-aloud` | Pauses a Read Aloud that is playing or loading, otherwise starts or resumes it on the newest finished Claude reply, without stealing focus from the composer. Works in Chat and in Code-tab sessions. See [below](#read-aloud-latest-reply). |
 | **Send queued message now** | `sendNow` | `send-now` | Clicks the visible **Send now** (or **Send N now**) button on a queued message in Code, Chat, or Cowork so Claude reads it immediately instead of waiting for the current turn, without stealing focus from the composer. |
 | **Cancel Quick write** | `cancelQuickWrite` | `cancel-quick-write` | Cancels a running [Quick write](quick-write.md) on X11 and Wayland: nothing is typed. Does nothing while no Quick write runs. **Global** only. See [below](#cancel-quick-write). |
 | **Stop Computer Use** | `stopComputerUse` | `stop-computer-use` | Stops Computer Use while Claude is working, as `Escape` does. Does nothing while Claude is not using the computer. **Global** only. See [below](#stop-computer-use). |
+| **Previous own message** | `prevOwnMessage` | `prev-own-message` | Scrolls the open chat up to the start of the message you sent before the one on screen. Chats only. See [below](#previous-and-next-own-message). |
+| **Next own message** | `nextOwnMessage` | `next-own-message` | Scrolls the open chat down to the start of the next message you sent. Chats only. |
+| **Export chat** | `exportChat` | `export-chat` | Opens the [export dialog](chat-export.md) for the chat on screen. Chats only. It needs **Export a chat** in Settings → Extra → Community → Chat; with that off, it says so. |
+| **Read replies aloud on/off** | `autoReadAloud` | `auto-read-aloud` | Flips the switch [Read replies aloud](auto-read-aloud.md) in Settings → Extra → Community → Chat, at once in every open page, and shows which it is now. When the setting is fixed in `claude-desktop-extra.jsonc`, it says so. |
+
+## Read aloud latest reply
+
+- A reply that is still being written is never read; the newest finished one is taken. If there is none yet, a notice asks you to wait.
+- During a voice call nothing is pressed, and a notice says so.
+- When the newest reply is scrolled out of the page, its button below the transcript is used in the Code tab. If there is none, a notice asks you to scroll down to it: an older reply is never read in its place.
+- A second press pauses.
+
+## Previous and next own message
+
+- **Chats only.** In a Code or Cowork session a notice says so.
+- **Anthropic's own jump keys** (`Alt+Up`, `Alt+Down`): where your page has them switched on, these two actions step aside. A key of yours on `Alt+Up` or `Alt+Down` is then left to the page; on any other key a notice says why nothing moves. Right after a page loads, until the app knows whether they are on, a key on `Alt+Up` or `Alt+Down` is left to the page as well.
+- Otherwise a key bound to `Alt+Up` or `Alt+Down` in-app is taken from the page: it no longer scrolls by a fixed amount, and a bound `Alt+Up` is also taken inside other text editors of the page.
+- Holding the key jumps once.
 
 ## Shortcut recorder rules
 
@@ -94,11 +112,12 @@ The command needs **Enable custom shortcuts** to be on, but no key in the settin
 Three rows, Dictate, Speak and Type, for the keys you hold in Claude Desktop Extra's version of Quick write. What each desktop can use, and the limits, are in [Your own keys](quick-write.md#your-own-keys).
 
 - **No switch.** Quick write always has a key and is turned on in its own settings, so **Enable custom shortcuts** has no effect here. If you set nothing, the keys chosen in Anthropic's menus count, or F8, F9 and F7 on GNOME and niri.
+- **Not known yet:** where this package's version runs, a row shows its key once Quick write has started, and can be changed then. If Quick write's helper cannot be started at all, the section says so; run `claude-desktop --diagnose`.
 - **Recording:** click a row, press the key and let go. It takes one key, also `Ctrl`, `Shift` or `Alt` alone, or two of those, and tells left from right. KDE Plasma also takes combinations such as `Ctrl+Space`. GNOME takes function keys and combinations only. `Escape` cancels, `Backspace` or the `×` goes back to the default. While you record, Quick write gives its keys back, so that you can also record the key in use.
 - **Read only** on X11 and where Anthropic's version runs: the rows show the keys of Anthropic's menus. A key of your own that is stored for another desktop can be removed there.
 - **Conflicts:** a key of another mode, of a custom shortcut, of Quick Entry or of Claude's dictation is refused, and a custom shortcut cannot take a Quick write key. A key that your desktop or another app has is reported in the row, where the desktop tells. On Hyprland with an `hyprland.conf` that includes a binding inside a submap, for example: F8 is already used by your Hyprland configuration ("x" in the submap "resize"). Pick another key.
 - **GNOME:** the rows change first; **Apply (GNOME asks once)** opens GNOME's window for all of them.
-- **Reset all shortcuts** resets these rows too, also keys stored for another desktop. GNOME asks once if it has to change a key.
+- **Reset this page**, at the foot of the page, resets these rows too, also keys stored for another desktop, together with the recorded shortcuts and the **Custom shortcuts** switch. GNOME asks once if it has to change a key.
 - A held key cannot be triggered with `--trigger-shortcut`.
 
 Stored as `holdKeys`, see [below](#configuration-schema-claude-desktop-extrajson--jsonc).

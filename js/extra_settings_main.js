@@ -26,6 +26,9 @@
  */
 ;/*__CDB_EXTRA_SETTINGS__*/(function () {
   "use strict";
+  // When this process started, by the wall clock, taken once: uptime() stands still
+  // while the computer sleeps, so asked later it would move the start forward.
+  var __cdbEx_STARTED = Date.now() - process.uptime() * 1000;
   // Linux, and win32 for downstream Windows builds of this patch set, where
   // the page shows the Models panel only (see NAV_ITEMS in the page).
   if (typeof process === "undefined" || (process.platform !== "linux" && process.platform !== "win32")) return;
@@ -254,6 +257,26 @@
     return out;
   }
 
+  // The file to write for p: a symlinked settings file (dotfiles, a Nix store)
+  // is written through and stays a link. Throws when that target cannot be written.
+  // realpathSync.native resolves as the kernel does, "dir-link/.." included.
+  function __cdbEx_writeTarget(p) {
+    var st;
+    try { st = _fs.lstatSync(p); } catch (e) { if (e.code === "ENOENT") return p; throw e; }
+    if (!st.isSymbolicLink()) return p;
+    var real;
+    try { real = _fs.realpathSync.native(p); }
+    catch (e2) {
+      if (e2.code !== "ENOENT") throw e2;
+      // Dangling: joined without normalising, and the parent must resolve.
+      var to = _fs.readlinkSync(p);
+      if (!_path.isAbsolute(to)) to = _path.dirname(p) + "/" + to;
+      return __cdbEx_writeTarget(_fs.realpathSync.native(_path.dirname(to)) + "/" + _path.basename(to));
+    }
+    _fs.accessSync(real, _fs.constants.W_OK);
+    return real;
+  }
+
   // --- the single writer of growthbookOverrides in the .json ---------------
   // The .jsonc is a human-owned file with an auto-created template; it already
   // has two writers (template creation + activeTheme persistence) and this page
@@ -261,6 +284,8 @@
   // mutate() receives the whole parsed .json object and may return a value that
   // is handed back to the caller as `extra`. Both writers below funnel through
   // here so there is still exactly one place that rewrites the .json.
+  // mutate() can also answer __cdbEx_NOT_NOW: nothing is written then ({ notNow: true }).
+  var __cdbEx_NOT_NOW = {};
   function __cdbEx_writeCfg(mutate) {
     __cdbEx_cuAskCache = null;
     __cdbEx_cuGlowCache = null;
@@ -285,17 +310,37 @@
       if (stripped !== raw) {
         // Rewriting as plain JSON drops comments - keep the original once.
         try {
-          _fs.writeFileSync(p.json + ".cdb-bak", raw, { flag: "wx" });
-          __cdbEx_log("comments in " + p.json + " cannot survive a rewrite; original kept as " + p.json + ".cdb-bak");
+          // Next to the real file and never wider than it.
+          var real = p.json, bmode = 384;
+          try { real = _fs.realpathSync.native(p.json); } catch (e6) {}
+          try { bmode = _fs.statSync(real).mode & 511; } catch (e6) {}
+          _fs.writeFileSync(real + ".cdb-bak", raw, { flag: "wx", mode: bmode });
+          _fs.chmodSync(real + ".cdb-bak", bmode);
+          __cdbEx_log("comments in " + p.json + " cannot survive a rewrite; original kept as " + real + ".cdb-bak");
         } catch (e3) {}
       }
     }
     var extra = mutate(cfg);
+    if (extra === __cdbEx_NOT_NOW) return { ok: false, notNow: true, error: p.json + " was changed in the meantime; nothing was written" };
 
-    var tmp = p.json + ".cdb-tmp";
+    var tmp = "";
     try {
-      _fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-      _fs.renameSync(tmp, p.json);
+      var target = __cdbEx_writeTarget(p.json), mode = null;
+      // The mode stays: a file the user made private can hold a provider's key.
+      try { mode = _fs.statSync(target).mode & 511; } catch (e7) { if (e7.code !== "ENOENT") mode = 384; }
+      // A .cdb-bak of an earlier version can be wider than the file: narrow it.
+      if (mode !== null) [p.json, target].forEach(function (f) {
+        try {
+          var has = _fs.statSync(f + ".cdb-bak").mode & 511;
+          if (has & ~mode) _fs.chmodSync(f + ".cdb-bak", has & mode);
+        } catch (e8) {}
+      });
+      tmp = target + ".cdb-tmp";
+      // A leftover keeps its mode and may be a link: always a new file.
+      try { _fs.unlinkSync(tmp); } catch (e9) {}
+      _fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { encoding: "utf8", flag: "wx", mode: mode === null ? 438 : 384 });
+      if (mode !== null) _fs.chmodSync(tmp, mode);
+      _fs.renameSync(tmp, target);
     } catch (e4) {
       try { _fs.unlinkSync(tmp); } catch (e5) {}
       return { ok: false, error: "cannot write " + p.json + ": " + e4.message };
@@ -700,7 +745,7 @@
   // test-extra-settings-bridge.mjs runs both readers over the same files.
   function __cdbEx_cuWlrStrip(s) {
     return String(s).replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, function (m, q) { return q ? q : ""; })
-      .replace(/,(\s*[}\]])/g, "$1");
+      .replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, function (m, q, close) { return q ? q : close; });
   }
   // -> the object, null (absent), or {__err, raw} (there but not usable).
   function __cdbEx_cuWlrRead(file) {
@@ -844,7 +889,7 @@
     };
   }
 
-  // The managed-config key catalog of Claude Desktop v20.3155.1 (300 keys), read out of the
+  // The managed-config key catalog of Claude Desktop v20.10192.0 (307 keys), read out of the
   // bundle's own schema (flat key, zod leaf type, scopes, title). Upstream drives
   // its 3P Setup wizard from that schema; we cannot reach it from here (it is
   // module-scoped in managedConfigSchemas.js since v18.19841.1), so this is a PINNED COPY and is therefore
@@ -872,6 +917,9 @@
       note: "One model id per line, first is the default. Append [1m] for the 1M-token context window. A line can be a JSON object instead: {\"name\": \"...\", \"labelOverride\": \"...\", \"behavesAs\": \"claude-3-7-sonnet\"}. labelOverride is the name in the picker. behavesAs names the Claude model whose request profile the app uses for a gateway model that is not Claude; with claude-3-7-sonnet or older the app sends no reasoning setting, which OpenAI's GPT-4o and GPT-5.4 models need." },
     { key: "modelDiscoveryEnabled", kind: "bool", group: "connection", scope: "3p",
       label: "Model discovery", note: "Pull the model list from the provider instead of the list above." },
+    { key: "deniedModels", kind: "lines", group: "connection", scope: "3p",
+      label: "Disabled models",
+      note: "One per line, up to 200: a family (opus, sonnet, haiku or fable) or a model id such as claude-opus-5-5. Turns those models off in Claude Desktop even when the model list has them; any other name turns off only a model with exactly that name. It does not cover the Microsoft 365 add-in or Claude Code in a terminal (added in v20.10192.0, availableInVersion @next)." },
     { key: "modelPrefer1mContext", kind: "bool", group: "connection", scope: "3p",
       label: "Default to 1M context", note: "Prefer the 1M-token context window variant when a model offers one (available since v1.28929.0)." },
     { key: "inferenceModelPricingEnabled", kind: "bool", group: "connection", scope: "3p",
@@ -1052,6 +1100,9 @@
       note: "A PAC file that decides the proxy per request; wins over the proxy server URL when both are set." },
     { key: "dictationEnabled", kind: "bool", group: "connection", scope: "3p",
       label: "Dictation", note: "Normally supplied by the bootstrap server when the gateway offers dictation." },
+    { key: "speechVocabulary", kind: "lines", group: "connection", scope: "3p",
+      label: "Words for dictation and voice mode",
+      lock: "public-undocumented (availableInVersion @next, added in v20.10192.0) for self-hosted sessions: only the session host reads it, so this page never writes it" },
     { key: "disableMultiAccount", kind: "bool", group: "connection", scope: "1p",
       label: "Single account only",
       note: "Keeps Claude Desktop signed in to one account at a time (available since v1.46388.1)." },
@@ -1132,6 +1183,9 @@
       label: "Allow Quick Entry sharing of files open in other apps",
       note: "macOS-only upstream (finds the file through the Accessibility permission); no effect on Linux (available since v3.6556.1)." },
     { key: "autoModeEnabled", kind: "bool", group: "sandbox", scope: "3p", label: "Cowork Auto mode" },
+    { key: "autoModeByDefault", kind: "bool", group: "sandbox", scope: "3p", dflt: true,
+      label: "Start tasks from artifact comments in Auto mode",
+      lock: "public-undocumented (availableInVersion @next, added in v20.10192.0) for self-hosted sessions: only the session host reads it, so this page never writes it" },
     { key: "autoModeClassifierModel", kind: "text", group: "sandbox", scope: "3p",
       label: "Auto mode classifier model",
       note: "Provider's ID for the Anthropic model that Claude Code's built-in safety check uses to review actions; unset lets Claude Code choose (added in v5.11492.0, availableInVersion @next)." },
@@ -1151,8 +1205,8 @@
     { key: "skillCreationEnabled", kind: "bool", group: "sandbox", scope: "3p",
       label: "Allow user-created skills" },
     { key: "skillScanningEnabled", kind: "bool", group: "sandbox", scope: "3p",
-      label: "Scan user-created skills",
-      note: "Off unless set to true; an unreadable value counts as on. Only offered while user-created skills are allowed; applies to a running app (available since v3.1623.0)." },
+      label: "Skill and plugin security scanning",
+      note: "Off unless set to true; an unreadable value counts as on. Covers skills that users save and, since v20.10192.0, plugins that they upload; applies to a running app (available since v3.1623.0)." },
     { key: "userPluginMarketplacesEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: true,
       label: "Allow user-added plugin marketplaces",
       note: "Off hides the add-marketplace surfaces and refuses adds that still reach the app; marketplaces already registered on the machine and org-provisioned ones are unaffected (available since v1.37937.0)." },
@@ -1287,12 +1341,15 @@
     { key: "builtinBrowserBlockedDomains", kind: "lines", group: "sandbox", scope: "3p",
       label: "Blocked sites in the built-in browser",
       note: "One site per line; the exceptions when the default site policy is allow." },
+    { key: "builtinBrowserSignInCodesEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: false,
+      label: "One-time sign-in codes in the built-in browser",
+      note: "When true, Claude can look for a one-time sign-in code in connected apps, such as email, and offer it in the built-in browser; the user approves each one. Only offered while the built-in browser is on (added in v20.10192.0, availableInVersion @next)." },
     { key: "builtinBrowserClientCertificateHosts", kind: "lines", group: "sandbox", scope: "both",
       label: "Sites allowed a client certificate in the built-in browser and preview panes",
       note: "One site pattern per line (host, host:port, *.example.com or *) that may receive a client certificate from the device's store in the built-in browser or preview panes; machine-wide managed configuration only (added in v5.11492.0, availableInVersion @next)." },
     { key: "disableBrowserCertificateExceptions", kind: "bool", group: "sandbox", scope: "3p",
-      label: "Disable certificate exceptions in the built-in browser",
-      note: "Users cannot proceed past a certificate error in the built-in browser (added in v6.28899.2, available since 6.6395.0)." },
+      label: "Disable certificate exceptions in the built-in browser and preview panes",
+      note: "Users cannot proceed past a certificate error in the built-in browser or a preview pane (added in v6.28899.2, available since 6.6395.0; preview panes named since v20.10192.0)." },
     { key: "officeDisabledHosts", kind: "lines", group: "sandbox", scope: "3p",
       label: "Disabled Office applications",
       note: "One of sheet, slide, doc, mail per line - Office hosts where the Claude add-in for Microsoft 365 is turned off (upstream gates this @next)." },
@@ -1375,6 +1432,12 @@
     { key: "projectCoordinatorEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: false,
       label: "Project coordinator",
       note: "Gives Cowork projects a main coordinator chat that starts worker threads (added in v18.57950.2, availableInVersion @next)." },
+    { key: "incognitoChatsEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: false,
+      label: "Allow incognito chats",
+      note: "When true, users can start chats that stay out of their history, memory, search and your telemetry; the app deletes them when it quits or, after a crash, at its next start. The model provider still receives what they send (added in v20.10192.0, availableInVersion @next)." },
+    { key: "locationMetadataEnabled", kind: "bool", group: "sandbox", scope: "3p", dflt: true,
+      label: "Location metadata",
+      note: "When false, Claude is not told the user's time zone; otherwise each user can turn it off in Settings > Privacy. Sessions on the user's computer can still read its clock (added in v20.10192.0, availableInVersion @next)." },
     { key: "usageTags", kind: "json", group: "telemetry", scope: "3p",
       label: "Usage tags",
       note: "Project tags (up to 16) attached to session telemetry when an OTLP endpoint is set (added in v18.57950.2, availableInVersion @next)." },
@@ -1392,7 +1455,7 @@
       lock: "upstream titles it \"Reserved setting 23\" (public-undocumented, availableInVersion @next, added in v18.57950.2) for self-hosted sessions, so this page never writes it" },
     { key: "managedProjects", kind: "json", group: "sandbox", scope: "3p",
       label: "Managed projects",
-      lock: "public-undocumented (availableInVersion @next, added in v18.57950.2) for self-hosted sessions, so this page never writes it" },
+      note: "JSON array of up to 50 ready-made projects, each { \"id\": \"lower-case-id\", \"name\": \"...\", \"description\": \"...\", \"instructions\": \"...\" } (id: 1 to 63 lower-case letters, digits and hyphens; name up to 200 characters, description 2000, instructions 20000). Each user gets a copy, and later changes reach only the copies a user has not changed (in the schema since v18.57950.2; documented and read by the app since v20.10192.0, availableInVersion @next)." },
     { key: "mcpFileDownloadsEnabled", kind: "bool", group: "connectors", scope: "3p", dflt: false,
       label: "Allow file downloads from managed MCP servers",
       lock: "public-undocumented (availableInVersion @next, added in v18.57950.2) for self-hosted sessions, so this page never writes it" },
@@ -1523,8 +1586,8 @@
       label: "MCP tool call timeout (s)",
       note: "Per-call deadline for every MCP tool call, 60 to 3600; Cowork and Chat default to 180, and setting it introduces a timeout in Code sessions too (available since v1.37937.0)." },
     { key: "mcpAppWidgetsEnabled", kind: "bool", group: "connectors", scope: "3p",
-      label: "Show ready-made cards and widgets from session host connectors",
-      note: "For self-hosted sessions only: lets the session host offer ready-made cards and pass connector widgets to the app; no session host reads it yet (in the schema since v4.4212.0, which marks it for an upcoming release)." },
+      label: "Interactive content",
+      note: "Off unless true: Claude can answer with a chart, quiz or other card, and with pictures when web search uses Brave (allow imgs.search.brave.com). Connectors' widgets show either way; OpenTelemetry leaves the cards out (in the schema since v4.4212.0; titled \"Interactive content\" and documented since v20.10192.0, availableInVersion @next for installs without a session host)." },
     { key: "mcpAppWidgetWriteToolsEnabled", kind: "bool", group: "connectors", scope: "3p",
       label: "Let widgets call write tools with no approval prompt",
       note: "Self-hosted sessions only: lets a widget call write tools without asking (added in v18.19841.1, availableInVersion 7.37095.0)." },
@@ -1590,6 +1653,9 @@
       label: "OTLP resource attributes" },
     { key: "otlpDesktopLogLevel", kind: "enum", group: "telemetry", scope: "3p",
       label: "Desktop telemetry export level", options: ["off", "error", "warn", "info", "debug"] },
+    { key: "rateChatsEnabled", kind: "bool", group: "telemetry", scope: "3p", dflt: true,
+      label: "Rate chats",
+      note: "When false, the Good response and Bad response buttons under Claude's replies are removed; the telemetry collector still gets the app's other events. Only offered while an OTLP endpoint is set (added in v20.10192.0, availableInVersion @next)." },
     { key: "otlpContentCapture", kind: "json", group: "telemetry", scope: "both",
       label: "Content capture categories", note: "JSON array, e.g. [\"prompt\", \"completion\"]." },
     { key: "otlpTracesEnabled", kind: "bool", group: "telemetry", scope: "3p", label: "Export traces (beta)" },
@@ -1687,7 +1753,7 @@
       note: "Absolute path to an executable that prints a JSON object of bootstrap headers; merged over the static headers, the helper wins (available since v1.32885.1)." },
     { key: "trustBootstrapDelivery", kind: "bool", group: "source", scope: "3p",
       label: "Trust bootstrap-delivered settings",
-      note: "Skips the per-user consent prompt for bootstrap-delivered sign-in targets." },
+      note: "true (Trust) skips the per-user consent prompt for bootstrap-delivered sign-in targets, false (Ask each user) asks each user; upstream's Setup shows it as a menu with Not set, Trust and Ask each user since v20.10192.0." },
     { key: "claudeAiImport", kind: "bool", group: "source", scope: "3p", label: "Allow claude.ai data import" }
   ];
 
@@ -2087,6 +2153,8 @@
       case "config-json": return p.json;
       case "config-jsonc": return p.jsonc;
       case "user-data": return p.userData;
+      case "themes-dir": return _path.join(p.userData, "themes.d");
+      case "custom-models-dir": return _path.join(p.userData, "custom-models");
       case "deploy-config":
         var meta = __cdbEx_meta(d);
         return meta.appliedId ? __cdbEx_entryFile(d, meta.appliedId) : d.libDir;
@@ -2182,6 +2250,831 @@
       }
     };
   }
+
+  // --- reset: one member out of a .jsonc, every other byte kept --------------
+  // The .jsonc is the user's own file. __cdbEx_jsoncRemove(text, path) cuts out
+  // the member at `path` (["themePicker"], ["customModels","enabled"]) and one
+  // comma, nothing else: comments around the member, between its value and the
+  // comma, and the whitespace of its line all stay. Text between the key and
+  // the end of the value belongs to the member and goes with it. The cut counts
+  // only when this app's JSONC reader parses the result to the old object minus
+  // that member; otherwise the answer is an error and no text. `bytes`: the text
+  // is a file read as latin1, one character per byte, so that every byte outside
+  // the member survives; keys are then decoded as UTF-8 before they are compared.
+  function __cdbEx_jcSkip(s, i) {
+    for (;;) {
+      if (s[i] === " " || s[i] === "\t" || s[i] === "\r" || s[i] === "\n") i++;
+      else if (s[i] === "/" && s[i + 1] === "/") { while (i < s.length && s[i] !== "\n") i++; }
+      else if (s[i] === "/" && s[i + 1] === "*") { i += 2; while (i < s.length && !(s[i] === "*" && s[i + 1] === "/")) i++; i += 2; }
+      else return i;
+    }
+  }
+  function __cdbEx_jcString(s, i) {
+    for (i++; i < s.length && s[i] !== '"'; i++) if (s[i] === "\\") i++;
+    return i + 1;
+  }
+  // The index behind the value starting at i.
+  function __cdbEx_jcValue(s, i) {
+    if (s[i] === '"') return __cdbEx_jcString(s, i);
+    if (s[i] !== "{" && s[i] !== "[") {
+      while (i < s.length && " \t\r\n,}]/".indexOf(s[i]) < 0) i++;
+      return i;
+    }
+    for (var depth = 0; i < s.length;) {
+      i = __cdbEx_jcSkip(s, i);
+      if (s[i] === '"') { i = __cdbEx_jcString(s, i); continue; }
+      if (s[i] === "{" || s[i] === "[") depth++;
+      else if ((s[i] === "}" || s[i] === "]") && --depth === 0) return i + 1;
+      i++;
+    }
+    return i;
+  }
+  // The first member at path[at..] of the object opening at `open`, or null:
+  // {start, end} of key and value, and `comma`, the separator that goes too -
+  // the one behind the member, else the one before it, else -1.
+  function __cdbEx_jcText(s, bytes) { return bytes ? Buffer.from(s, "latin1").toString("utf8") : s; }
+  function __cdbEx_jcFind(s, open, path, at, bytes) {
+    var i = open + 1, before = -1;
+    for (;;) {
+      i = __cdbEx_jcSkip(s, i);
+      if (s[i] === ",") { before = i++; continue; }
+      if (s[i] !== '"') return null;
+      var start = i, end = __cdbEx_jcString(s, i), key = JSON.parse(__cdbEx_jcText(s.slice(start, end), bytes));
+      i = __cdbEx_jcSkip(s, end);
+      if (s[i] !== ":") return null;
+      var from = __cdbEx_jcSkip(s, i + 1);
+      i = __cdbEx_jcValue(s, from);
+      if (key !== path[at]) continue;
+      if (at < path.length - 1) {
+        var inner = s[from] === "{" ? __cdbEx_jcFind(s, from, path, at + 1, bytes) : null;
+        if (inner) return inner;
+        continue;
+      }
+      var next = __cdbEx_jcSkip(s, i);
+      return { start: start, end: i, comma: s[next] === "," ? next : before };
+    }
+  }
+  function __cdbEx_isObj(v) { return !!v && typeof v === "object" && !Array.isArray(v); }
+  function __cdbEx_ownKey(o, k) { return __cdbEx_isObj(o) && Object.prototype.hasOwnProperty.call(o, k); }
+  // The object minus the member, as text, so two parses can be compared.
+  function __cdbEx_jcWithout(obj, path) {
+    var o = obj;
+    for (var i = 0; i < path.length - 1; i++) { if (!__cdbEx_ownKey(o, path[i])) return JSON.stringify(obj); o = o[path[i]]; }
+    if (__cdbEx_ownKey(o, path[path.length - 1])) delete o[path[path.length - 1]];
+    return JSON.stringify(obj);
+  }
+  // -> {ok:true, text, removed, plain} (removed 0: not there, text unchanged;
+  // plain: no comment inside the member) or {ok:false, error}.
+  function __cdbEx_jsoncRemove(text, path, bytes) {
+    var name = path.join(".");
+    try {
+      var old = JSON.parse(__cdbEx_strip(__cdbEx_jcText(text, bytes)));
+      if (!__cdbEx_isObj(old)) return { ok: false, error: "it does not hold a JSON object" };
+      var out = text, removed = 0, plain = true, hit;
+      // A key written twice: JSON.parse takes the last one, so all of them go.
+      while ((hit = __cdbEx_jcFind(out, __cdbEx_jcSkip(out, 0), path, 0, bytes))) {
+        var c = hit.comma, cut = out.slice(hit.start, hit.end);
+        if (__cdbEx_strip(cut) !== cut) plain = false;
+        out = c >= hit.end ? out.slice(0, hit.start) + out.slice(hit.end, c) + out.slice(c + 1)
+          : c >= 0 ? out.slice(0, c) + out.slice(c + 1, hit.start) + out.slice(hit.end)
+          : out.slice(0, hit.start) + out.slice(hit.end);
+        removed++;
+      }
+      if (JSON.stringify(JSON.parse(__cdbEx_strip(__cdbEx_jcText(out, bytes)))) !== __cdbEx_jcWithout(old, path)) {
+        return { ok: false, error: name + " could not be removed without changing something else" };
+      }
+      return { ok: true, text: out, removed: removed, plain: plain };
+    } catch (e2) { // never its message: V8 quotes the file in it
+      return { ok: false, error: name + " could not be removed" };
+    }
+  }
+
+  // --- the chat features (issue #351) ----------------------------------------
+  // js/auto_read_aloud_main.js, js/chat_export_main.js and js/prefs_presets_main.js
+  // register with the chat page kit, which reads the files itself: a setter here saves
+  // and has it apply the change in the open pages. false: this build has no kit.
+  function __cdbEx_pageFeature(id) {
+    var kit = globalThis.__cdbPageFeature;
+    if (!kit || typeof kit.refresh !== "function") return false;
+    kit.refresh(id);
+    return true;
+  }
+  var __cdbEx_NO_KIT = { ok: false, error: "the chat page helper is not in this build" };
+  function __cdbEx_chatSwitchRead(key) {
+    if (!globalThis.__cdbPageFeature) return __cdbEx_NO_KIT;
+    var p = __cdbEx_paths(), jsonc = __cdbEx_readFileKey(p.jsonc, key);
+    return { ok: true, enabled: (jsonc === undefined ? __cdbEx_readFileKey(p.json, key) : jsonc) === true,
+      lockedByJsonc: jsonc !== undefined ? true : null };
+  }
+  function __cdbEx_chatSwitchSet(key, id, enabled) {
+    if (typeof enabled !== "boolean") return { ok: false, error: "enabled must be a boolean" };
+    if (!globalThis.__cdbPageFeature) return __cdbEx_NO_KIT;
+    if (__cdbEx_readFileKey(__cdbEx_paths().jsonc, key) !== undefined) return __cdbEx_setByHand(key);
+    var res = __cdbEx_writeCfg(function (cfg) {
+      if (enabled) cfg[key] = true;
+      else delete cfg[key];
+    });
+    if (!res.ok) return res;
+    __cdbEx_pageFeature(id);
+    return { ok: true, enabled: enabled, path: res.path };
+  }
+  function __cdbEx_setByHand(key) {
+    return { ok: false, lockedByJsonc: true, error: key + " is set in claude-desktop-extra.jsonc - edit that file to change it" };
+  }
+
+  // Instruction presets: { enabled, presets: [{ name, text }] }. The .jsonc wins as a
+  // whole. What a usable preset is, limits included, is known to js/prefs_presets_main.js
+  // alone: globalThis.__cdbPrefsPresets, looked up at call time.
+  var __cdbEx_PP_KEY = "preferencePresets";
+  function __cdbEx_ppRead() {
+    var pp = globalThis.__cdbPrefsPresets, now = pp ? pp.read() : { problem: "no-reader" };
+    if (now.problem === "no-reader") return { ok: false, error: "Instruction presets are not in this build" };
+    var locked = __cdbEx_readFileKey(__cdbEx_paths().jsonc, __cdbEx_PP_KEY) !== undefined;
+    return { ok: true, enabled: now.enabled, presets: now.presets, leftOut: now.leftOut, max: pp.LIMITS, lockedByJsonc: locked ? true : null,
+      problem: now.problem ? "\"" + __cdbEx_PP_KEY + "\" in claude-desktop-extra.json" + (locked ? "c" : "") + " has an unknown form. Fix or remove it there first; this page changes nothing until then." : "" };
+  }
+  // The place of a preset in `usable`, if it still has the text the page showed.
+  function __cdbEx_ppFind(usable, name, text) {
+    var at = usable.map(function (e) { return e.name; }).indexOf(name);
+    if (at < 0) return { changed: "this preset is no longer in the file" };
+    return usable[at].text === text ? at : { changed: "this preset was changed elsewhere in the meantime" };
+  }
+  // One change of the .json. change(object, usable, module) answers why not: a text, or
+  // { changed: text } when the file is not what the page showed; the answer then has the
+  // list of now. `usable` is read()'s list, each with its place `at` in the stored one.
+  // An entry that is not changed stays as it is, one that read() leaves out too.
+  function __cdbEx_ppWrite(change) {
+    var p = __cdbEx_paths(), pp = globalThis.__cdbPrefsPresets, shown = __cdbEx_ppRead(), NOW = { changed: "the file was changed elsewhere in the meantime" };
+    function no(why) { return why.changed ? Object.assign(__cdbEx_ppRead(), { ok: false, changed: true, error: why.changed }) : { ok: false, error: why }; }
+    if (!shown.ok) return shown;
+    if (shown.lockedByJsonc) return __cdbEx_setByHand(__cdbEx_PP_KEY);
+    if (shown.problem) return no(shown.problem);
+    var raw = __cdbEx_readFileKey(p.json, __cdbEx_PP_KEY), before = JSON.stringify(raw);
+    if (raw === undefined) raw = {};
+    // The order is the same, so each is the first equal entry behind the one before it.
+    var usable = [], list = __cdbEx_isObj(raw) && Array.isArray(raw.presets) ? raw.presets : [];
+    list.forEach(function (x, at) {
+      var e = shown.presets[usable.length];
+      if (e && __cdbEx_isObj(x) && typeof x.name === "string" && x.name.trim() === e.name && x.text === e.text) usable.push({ name: e.name, text: e.text, at: at });
+    });
+    // Three reads, and somebody can save the file between any two: the first two are
+    // compared here, the last two where the new content is made.
+    if (!__cdbEx_isObj(raw) || (raw.presets !== undefined && raw.presets !== list) || usable.length !== shown.presets.length) return no(NOW);
+    var why = change(raw, usable, pp);
+    if (why) return no(why);
+    if (raw.presets && !raw.presets.length) delete raw.presets;
+    var res = __cdbEx_writeCfg(function (cfg) {
+      if (JSON.stringify(cfg[__cdbEx_PP_KEY]) !== before) return __cdbEx_NOT_NOW;
+      if (Object.keys(raw).length) cfg[__cdbEx_PP_KEY] = raw;
+      else delete cfg[__cdbEx_PP_KEY];
+    });
+    if (res.notNow) return no(NOW);
+    if (!res.ok) return res;
+    __cdbEx_pageFeature("prefs-presets");
+    return Object.assign(__cdbEx_ppRead(), { path: res.path });
+  }
+
+  // --- reset: every stored value of ours ------------------------------------
+  // One entry per value: the pages that show it (none: only "all" resets it),
+  // its label (the page's row title), its key path, and:
+  //   dflt     what the reader takes the absent key for. The key goes in every
+  //            case; the preview marks a stored value that equals it.
+  //   via      [channel, argument] of the setter in this file that switches the
+  //            feature back and drops the key.
+  //   by       a step of __cdbEx_RESET_BY: a setter in another module or file.
+  //   after    no setter that drops the key: it is deleted, then this refresh of
+  //            __cdbEx_RESET_AFTER runs once.
+  //   live     a probe of __cdbEx_RESET_LIVE: the running app has something to
+  //            reset here that no file shows.
+  //   restart  true, or a function: does the RUNNING app still use the value?
+  //   store    another file than claude-desktop-extra.json / .jsonc.
+  //   whole    the object goes out of the .jsonc too when this was all it held: an empty
+  //            one there still counts as set and hides what the .json has.
+  //   picked   a click on the page writes it into the .jsonc as well.
+  // `win32`: also on the downstream Windows build, which has the Models page only.
+  var __cdbEx_RESET_KINDS = ["themes", "features", "cu", "models", "shortcuts", "flags"];
+  function __cdbEx_winCtlRuns(key) {
+    return function () {
+      var p = globalThis.__cdbWinCtlPref, m = p && p.MODES && p.MODES[key];
+      if (!m) return true;
+      var now = p.activeFor(m);
+      return now === null ? p.savedFor(m).value : now === true && !p.savedFor(m).envForced;
+    };
+  }
+  function __cdbEx_transparentRuns() {
+    var f = globalThis.__cdbWinTransActive;
+    return typeof f === "function" ? f() === true : true;
+  }
+  var __cdbEx_limitsRun = function () { return !!process.env.CDB_TRANSCRIPT_LIMITS; };
+  var __cdbEx_RESET = [
+    { pages: ["themes"], label: "Theme", path: ["activeTheme"], dflt: "", after: "themes", picked: true },
+    { pages: ["themes"], label: "Overlay", path: ["themeOverlay"], dflt: "", after: "themes", picked: true },
+    { pages: ["themes"], label: "Animated backdrop", path: ["activeBackdrop"], dflt: "", after: "themes", picked: true },
+    { pages: ["themes"], label: "Custom CSS", path: ["customCss"], dflt: "", after: "themes" },
+    { pages: ["themes", "features"], label: "Frosted message input", path: ["transparentChatComposer"], dflt: false, after: "themes" },
+    { pages: ["themes", "features"], label: "Frost only the input field", path: ["frostedReplyField"], dflt: false, after: "themes" },
+    { pages: ["themes"], label: "Watch theme files for changes", path: ["themeWatch"], dflt: true, restart: true },
+
+    { pages: ["features"], label: "Sessions in the sidebar", path: ["sidebarSessions"], dflt: false, via: ["cdb-sidebar-sessions:set", false] },
+    { pages: ["features"], label: "Sessions in the sidebar: row hidden", path: ["sidebarSessionsPinned"], dflt: true, via: ["cdb-sidebar-sessions:pinned-set", true] },
+    { pages: ["features"], label: "System info in the side panel", path: ["systemInfo"], dflt: false, via: ["cdb-system-info:set", false] },
+    { pages: ["features"], label: "Temperature unit", path: ["systemInfoTempUnit"], dflt: "F", via: ["cdb-system-info:unit-set", "F"] },
+    { pages: ["features"], label: "Model favorites", path: ["modelFavorites"], dflt: false, via: ["cdb-model-favorites:set", false] },
+    { pages: ["features"], label: "Model favorites: position and list", path: ["modelFavoritesView"], after: "modelFavorites" },
+    { pages: ["features"], label: "Files quick open", path: ["filesQuickOpen"], dflt: false, after: "quickOpen" },
+    { pages: ["features"], label: "Load large sessions in full", path: ["transcriptLimits"], dflt: false, restart: __cdbEx_limitsRun },
+    { pages: ["features"], label: "Load large sessions in full: main limit", path: ["transcriptLimitsMainMiB"], restart: __cdbEx_limitsRun },
+    { pages: ["features"], label: "Load large sessions in full: sub-agent limit", path: ["transcriptLimitsSubagentMiB"], restart: __cdbEx_limitsRun },
+    { pages: ["features"], label: "Code session instructions", path: [__cdbEx_CODE_INSTR_KEY], dflt: "", via: ["cdb-code-instructions:set", ""] },
+    { pages: ["features"], label: "Code session instructions: length limit", path: [__cdbEx_CODE_INSTR_MAX_KEY] },
+    // This setter drops both keys, the switch and the remembered approvals.
+    { pages: ["features"], label: "Native dialog with 'Allow always' for starting other sessions", path: [__cdbEx_SSA_KEY], dflt: false, via: ["cdb-session-start:set", false] },
+    { pages: ["features"], label: "Remembered 'Allow always' approvals", path: [__cdbEx_SSA_GRANTS], via: ["cdb-session-start:revoke"] },
+    { pages: ["features"], label: "Jira issue tracker", path: ["jiraTracker"], dflt: false, by: "jira" },
+    { pages: ["features"], label: "Jira issue tracker: message template", path: ["template"], dflt: "", store: "jira", by: "jiraTemplate" },
+    { pages: ["features"], label: "Trusted Auto-fix PR authors", path: [__cdbEx_AUTOFIX_KEY], dflt: [], via: ["cdb-autofix-author:set", []] },
+    { pages: ["features"], label: "Auto-fix notices: ready to merge, comments after merge", path: [__cdbEx_AFMR_KEY], dflt: false, via: ["cdb-autofix-merge-ready:set", false] },
+    { pages: ["features"], label: "Auto-archive delay after a PR merges or closes", path: [__cdbEx_AAG_KEY], dflt: 0, via: ["cdb-archive-grace:set", 0] },
+    { pages: ["features"], label: "Hide window controls", path: ["noWindowControls"], dflt: false, restart: __cdbEx_winCtlRuns("noWindowControls") },
+    { pages: ["features"], label: "Native titlebar", path: ["nativeTitlebar"], dflt: false, restart: __cdbEx_winCtlRuns("nativeTitlebar") },
+    { pages: ["features"], label: "Transparent window", path: ["windowTransparency"], dflt: false, restart: __cdbEx_transparentRuns },
+    { pages: ["features"], label: "Transparent window: level", path: ["windowTransparencyLevel"], restart: __cdbEx_transparentRuns },
+    { pages: ["features"], label: "Transparent window: level (older setting)", path: ["windowOpacity"], restart: __cdbEx_transparentRuns },
+    { pages: ["features"], label: "Always use the white tray icon", path: [__cdbEx_TRAY_KEY], dflt: false, via: ["cdb-tray:set", false] },
+    { pages: ["features"], label: "Theme picker", path: ["themePicker"], dflt: true, via: ["cdb-picker:set", true] },
+    { pages: ["features"], label: "Read replies aloud", path: ["autoReadAloud"], dflt: false, via: ["cdb-auto-read:set", false] },
+    { pages: ["features"], label: "Export a chat", path: ["chatExport"], dflt: false, via: ["cdb-chat-export:set", false] },
+    // The presets themselves are the user's texts: kept. No setter: one of a .jsonc
+    // that still holds them would refuse.
+    { pages: ["features"], label: "Instruction presets", path: ["preferencePresets", "enabled"], dflt: false, after: "prefsPresets", whole: true },
+    { pages: ["features"], label: "GitHub alert callouts", path: ["githubAlerts"], dflt: false, via: ["cdb-github-alerts:set", false] },
+    { pages: ["features"], label: "Alert icons", path: ["githubAlertIcons"], dflt: false, via: ["cdb-alert-icons:set", false] },
+    { pages: ["features"], label: "Developer tools", path: ["allowDevTools"], dflt: false, store: "devtools", by: "devtools", restart: true },
+    { pages: ["features"], label: "Allow non-Anthropic models", path: ["allowNonAnthropicModels"], dflt: false,
+      restart: function () { var f = globalThis.__cdbAllowNonAnthropicModels; return typeof f === "function" && f() === true; } },
+
+    { pages: ["features", "cu"], label: "Escape stops Computer Use", path: [__cdbEx_CUESC_KEY], dflt: false, via: ["cdb-cu-esc:set", false] },
+    { pages: ["cu"], label: "Ask before Computer Use controls an app", path: [__cdbEx_CUASK_KEY], dflt: true, via: ["cdb-cu-ask:set", true] },
+    { pages: ["cu"], label: "Computer Use on a background display", path: ["computerUseBackgroundDisplay"], restart: "cubg" },
+    { pages: ["cu"], label: __cdbEx_CUWLR_TITLE, path: [__cdbEx_CUWLR_KEY], dflt: false, via: ["cdb-cu-wlr:set", false],
+      restart: function () { var w = __cdbEx_cuWlrRun(); return !w || w.setting === true; } },
+    { pages: ["cu"], label: "Computer Use: read app controls (accessibility)", path: [__cdbEx_CUAX_KEY], dflt: false, via: ["cdb-cu-ax:set", false] },
+    { pages: ["cu"], label: "Show the glow while Claude uses the computer", path: [__cdbEx_CUGLOW_KEY], dflt: true, via: ["cdb-cu-glow:set", true] },
+
+    { pages: ["models", "features"], win32: true, label: "Custom models", path: ["customModels", "enabled"], dflt: false, after: "models" },
+    { pages: ["models"], win32: true, label: "Web search model", path: ["customModels", "webSearch"], dflt: "", after: "models" },
+    { pages: ["models"], win32: true, label: "Small / fast model", path: ["customModels", "smallFastModel"], dflt: "", after: "models" },
+    { pages: ["models"], win32: true, label: "Default sub-agent model", path: ["customModels", "subagentModel"], dflt: "", after: "models" },
+    { pages: ["models"], win32: true, label: "Tell Claude about custom models", path: ["customModels", "announce"], dflt: true, after: "models" },
+    { pages: ["models"], win32: true, label: "Prefer Remote Control in new sessions", path: ["customModels", "preferRemoteControl"], dflt: false, after: "models" },
+    { pages: ["models"], win32: true, label: "Custom models: where they are listed", path: ["customModels", "surfaces"], after: "models" },
+
+    // `scalar`: a bare true or false for the whole object is the switch too.
+    { pages: ["shortcuts", "features"], label: "Custom shortcuts", path: ["customShortcuts", "enabled"], scalar: true, dflt: false, after: "shortcuts" },
+    { pages: ["shortcuts"], label: "Your shortcuts", path: ["customShortcuts", "bindings"], dflt: {}, by: "shortcutKeys" },
+    { pages: ["shortcuts"], label: "Quick write keys", path: ["customShortcuts", "holdKeys"], dflt: {}, by: "shortcutKeys", live: "shortcutKeys" },
+
+    { pages: [], label: "Quick write version", path: [__cdbEx_QW_ROUTE_KEY], restart: true }
+  ];
+  // growthbookOverrides: one entry per stored flag id. "flags" lists all of
+  // them; the page that shows a flag as a row of its own resets it as well.
+  var __cdbEx_RESET_FLAGS = {
+    "2461748452": { page: "cu", label: "Computer Use in Code sessions" },
+    "3676943315": { page: "cu", label: "Computer Use in Code sessions" },
+    "1916550538": { page: "cu", label: "Drawn cursor in the glow" }
+  };
+  function __cdbEx_resetFlagEntries(files) {
+    var ids = {};
+    files.forEach(function (f) {
+      if (__cdbEx_isObj(f.growthbookOverrides)) Object.keys(f.growthbookOverrides).forEach(function (id) { ids[id] = true; });
+    });
+    return Object.keys(ids).map(function (id) {
+      var row = id === __cdbEx_QW_FLAG ? { page: "", label: "Quick write: Anthropic's own Wayland version" } : __cdbEx_RESET_FLAGS[id];
+      return { pages: ["flags"].concat(row && row.page ? [row.page] : []), flag: id, path: ["growthbookOverrides", id],
+        label: (row ? row.label + " (flag " + id + ")" : "Flag " + id), restart: true };
+    });
+  }
+  // The entries of one page, or of all; `files`: the parsed config objects.
+  function __cdbEx_resetScope(kind, files) {
+    return __cdbEx_RESET.concat(__cdbEx_resetFlagEntries(files)).filter(function (e) {
+      if (process.platform !== "linux" && !e.win32) return false;
+      return kind === "all" || e.pages.indexOf(kind) >= 0;
+    });
+  }
+  // The path of an entry in one parsed file, or null when it is not set there.
+  function __cdbEx_resetPathIn(e, obj) {
+    var o = obj;
+    for (var i = 0; i < e.path.length; i++) {
+      if (!__cdbEx_ownKey(o, e.path[i])) return e.scalar && i === 1 && typeof o === "boolean" ? e.path.slice(0, 1) : null;
+      o = o[e.path[i]];
+    }
+    return e.path;
+  }
+
+  // --- reset: preview and apply ----------------------------------------------
+  // The page previews, shows what would go, and applies with the preview's token.
+  // The token stands for the exact bytes of every file involved; when one changed
+  // since, apply refuses. The page is remote code and a value in the .jsonc locks
+  // a control against it, so apply asks the user itself, in a native dialog of the
+  // main process, before it writes anything: the page cannot answer or skip that.
+  // Up to the replaced .jsonc a failure leaves every file as
+  // it was. After that each value is on its own, and its result is read back from
+  // the files: "done" only when the key is gone from both.
+  var __cdbEx_RESET_KEEP = 5;
+  var __cdbEx_RESET_STEP_MS = 10000;
+  var __cdbEx_resetPending = null; // the one valid preview: {token, kind, dir, scan}
+  var __cdbEx_resetBusy = false;
+  // A page script could ask over and over until the user clicks the wrong button.
+  // The first Cancel is free, each further one holds the next question back; a
+  // confirmed reset starts the count again.
+  var __cdbEx_RESET_HOLD_MS = 30000;
+  var __cdbEx_resetDeclined = 0;
+  var __cdbEx_resetHoldUntil = 0;
+  function __cdbEx_resetFiles() {
+    var p = __cdbEx_paths(), f = { jsonc: p.jsonc, json: p.json };
+    if (process.platform === "linux") {
+      f.jira = _path.join(p.userData, "cdb-jira-state.json");
+      f.devtools = _path.join(p.userData, "developer_settings.json");
+    }
+    return f;
+  }
+  // {file, buf (null: no such file), text, obj, error}. Our two files are read
+  // strictly. The other two are not: what their owners cannot parse is not set.
+  // A parse error is never quoted: V8 puts file text into it, which can be a key.
+  function __cdbEx_resetRead(file, store) {
+    var r = { file: file, buf: null, text: "", obj: {}, error: "" }, name = _path.basename(file);
+    try { r.buf = _fs.readFileSync(file); } catch (e) {
+      if (e.code !== "ENOENT" && !(store === "jira" || store === "devtools")) r.error = name + " cannot be read (" + (e.code || e.message) + ").";
+      return r;
+    }
+    r.text = r.buf.toString("utf8");
+    try {
+      var bare = store === "devtools" ? r.text : __cdbEx_strip(r.text), v = bare.trim() ? JSON.parse(bare) : {};
+      if (__cdbEx_isObj(v)) r.obj = v;
+      else r.error = name + " does not hold a JSON object.";
+    } catch (e2) { r.error = name + " has a syntax error."; }
+    if (store === "jira" || store === "devtools") r.error = "";
+    return r;
+  }
+  function __cdbEx_resetAt(obj, path) {
+    var o = obj;
+    path.forEach(function (k) { o = o[k]; });
+    return o;
+  }
+  // A command for the user's terminal, for the profile that runs: without the flag
+  // it would work on the default one. A name of another shape is not repeated.
+  function __cdbEx_cliCmd(flag) {
+    var name = String(process.env.CLAUDE_PROFILE || "");
+    return "claude-desktop " + flag + (/^[A-Za-z0-9_-]+$/.test(name) ? " --profile=" + name : "");
+  }
+  // Where one entry is set: [store, ...], the .jsonc first (it wins).
+  function __cdbEx_resetWhere(e, files) {
+    return (e.store ? [e.store] : ["jsonc", "json"]).filter(function (s) {
+      var at = files[s] && __cdbEx_resetPathIn(e, files[s].obj);
+      // An empty template is what the tracker writes with every other change.
+      return !!at && !(e.store === "jira" && __cdbEx_resetAt(files[s].obj, at) === "");
+    });
+  }
+  // Asked at call time; a module that is missing or throws has nothing.
+  var __cdbEx_RESET_LIVE = {
+    shortcutKeys: function () {
+      var c = globalThis.__cdbCustomShortcuts;
+      return !!c && typeof c.resettable === "function" && c.resettable() === true;
+    }
+  };
+  function __cdbEx_resetLive(e) {
+    try { return !!e.live && __cdbEx_RESET_LIVE[e.live]() === true; } catch (err) { return false; }
+  }
+  function __cdbEx_resetByHand(x) { return x.where[0] === "jsonc" && !x.e.picked; }
+  function __cdbEx_resetRestart(e) {
+    if (e.restart === "cubg") {
+      return __cdbEx_cubgStartedWith().then(function (w) { return w.restartOnChange === true && w.enabled === true; }, function () { return true; });
+    }
+    var v = e.restart;
+    try { return Promise.resolve(typeof v === "function" ? v() === true : v === true); } catch (err) { return Promise.resolve(true); }
+  }
+  // What is set right now, and the .jsonc without it. Resolves {error} or
+  // {files, sets: [{e, where, live, atDefault, restart}], jsonc: new bytes or null, backup: [store], nothing}.
+  function __cdbEx_resetScan(kind) {
+    var paths = __cdbEx_resetFiles(), files = {}, error = "";
+    Object.keys(paths).forEach(function (s) {
+      files[s] = __cdbEx_resetRead(paths[s], s);
+      if (!error) error = files[s].error;
+    });
+    if (error) {
+      return Promise.resolve({ error: error + " Nothing was changed. Fix the file first" +
+        (process.platform === "linux" ? ", or run " + __cdbEx_cliCmd("--reset-extra") + " in a terminal to start with empty settings." : ".") });
+    }
+    var plain = __cdbEx_strip(files.json.text) === files.json.text;
+    var sets = __cdbEx_resetScope(kind, [files.jsonc.obj, files.json.obj]).map(function (e) {
+      var where = __cdbEx_resetWhere(e, files), live = __cdbEx_resetLive(e);
+      return { e: e, where: where, live: live, restart: false, atDefault: !live && e.dflt !== undefined && where.every(function (s) {
+        return JSON.stringify(__cdbEx_resetAt(files[s].obj, __cdbEx_resetPathIn(e, files[s].obj))) === JSON.stringify(e.dflt);
+      }) };
+    }).filter(function (x) { return x.live || x.where.length > 0; });
+    // Cut on the raw bytes, one character each: also a byte that is no valid
+    // UTF-8 stays as it is. JSON's own characters are ASCII.
+    var text = files.jsonc.buf ? files.jsonc.buf.toString("latin1") : "", cut = 0;
+    for (var i = 0; i < sets.length; i++) {
+      if (sets[i].where.indexOf("jsonc") < 0) continue;
+      var r = __cdbEx_jsoncRemove(text, __cdbEx_resetPathIn(sets[i].e, files.jsonc.obj), true);
+      if (!r.ok || !r.removed) return Promise.resolve({ error: "claude-desktop-extra.jsonc was left as it is: " + (r.error || sets[i].e.path.join(".") + " was not found") + ". Remove it by hand." });
+      text = r.text;
+      cut += r.removed;
+      var top = sets[i].e.path[0];
+      if (sets[i].e.whole && JSON.stringify(JSON.parse(__cdbEx_strip(__cdbEx_jcText(text, true)))[top]) === "{}") {
+        // A comment inside it goes as well: the backup has it.
+        r = __cdbEx_jsoncRemove(text, [top], true);
+        if (!r.ok) return Promise.resolve({ error: "claude-desktop-extra.jsonc was left as it is: " + r.error + ". Remove it by hand." });
+        text = r.text;
+      }
+      plain = plain && r.plain;
+    }
+    function has(s) { return sets.some(function (x) { return x.where.indexOf(s) >= 0; }); }
+    // Nothing but defaults, saved by a click ("activeTheme": "" is what picking
+    // the stock theme leaves): nothing to show, and no backup, it would only push
+    // out a real one. A default written by hand still locks its control.
+    var nothing = sets.every(function (x) { return x.atDefault && !__cdbEx_resetByHand(x); });
+    // The same when only the running app has something: no stored value goes.
+    var backup = plain && (nothing || sets.every(function (x) { return !x.where.length; })) ? []
+      : ["jsonc", "json"].filter(function (s) { return files[s].buf && sets.length > 0; }).concat(["jira", "devtools"].filter(has));
+    return Promise.all(sets.map(function (x) { return x.atDefault ? false : __cdbEx_resetRestart(x.e); })).then(function (restart) {
+      restart.forEach(function (v, n) { sets[n].restart = v; });
+      return { files: files, sets: sets, jsonc: cut ? Buffer.from(text, "latin1") : null, backup: backup, nothing: nothing };
+    });
+  }
+  // The same bytes in every file as in the scan before?
+  function __cdbEx_resetSame(a, b) {
+    return Object.keys(a.files).every(function (s) {
+      var x = a.files[s].buf, y = b.files[s].buf;
+      return x === null || y === null ? x === y : x.equals(y);
+    }) && a.sets.length === b.sets.length;
+  }
+
+  // One folder per reset: <userData>/extra-backups/2026-12-29_10-15-30 (UTC), the
+  // files in it under their own names. The next one in the same second gets -2,
+  // -3, ...: always above the highest there, a pruned number does not come back.
+  // --reset-extra in the launcher adds "_terminal": its folders can hold the only
+  // copy of inline themes and providers, so this pattern must never match them.
+  var __cdbEx_RESET_DIR_RE = /^(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)(?:-(\d+))?$/;
+  function __cdbEx_resetRoot() { return _path.join(__cdbEx_paths().userData, "extra-backups"); }
+  function __cdbEx_resetFree(dir) {
+    var want = __cdbEx_RESET_DIR_RE.exec(_path.basename(dir)), n = Number(want[2] || 1), names = [];
+    try { names = _fs.readdirSync(__cdbEx_resetRoot()); } catch (e) {}
+    names.forEach(function (name) {
+      var m = __cdbEx_RESET_DIR_RE.exec(name);
+      if (m && m[1] === want[1]) n = Math.max(n, Number(m[2] || 1) + 1);
+    });
+    return _path.join(__cdbEx_resetRoot(), want[1] + (n > 1 ? "-" + n : ""));
+  }
+  function __cdbEx_resetNewDir() {
+    return __cdbEx_resetFree(_path.join(__cdbEx_resetRoot(), new Date().toISOString().slice(0, 19).replace("T", "_").replace(/:/g, "-")));
+  }
+  // Exact bytes, the source's mode, never over another file, read back. Throws.
+  function __cdbEx_resetCopy(src, dest, mode) {
+    var fd = _fs.openSync(dest, "wx", mode);
+    try { _fs.writeFileSync(fd, src); _fs.fsyncSync(fd); } finally { _fs.closeSync(fd); }
+    _fs.chmodSync(dest, mode);
+    if (!_fs.readFileSync(dest).equals(src)) throw new Error("the copy differs");
+  }
+  // {ok, dir ("" without anything to keep)} or {ok:false, error}.
+  function __cdbEx_resetBackup(scan, wanted) {
+    if (!scan.backup.length) return { ok: true, dir: "" };
+    var dir = "";
+    try {
+      _fs.mkdirSync(__cdbEx_resetRoot(), { recursive: true, mode: __cdbEx_DMODE });
+      var free = __cdbEx_resetFree(wanted);
+      _fs.mkdirSync(free, { mode: __cdbEx_DMODE });
+      dir = free;
+      scan.backup.forEach(function (s) {
+        var f = scan.files[s];
+        __cdbEx_resetCopy(f.buf, _path.join(dir, _path.basename(f.file)), _fs.statSync(f.file).mode & 511);
+      });
+      return { ok: true, dir: dir };
+    } catch (e) {
+      if (dir) { try { _fs.rmSync(dir, { recursive: true, force: true }); } catch (e2) {} }
+      return { ok: false, error: "The backup could not be written (" + (e.code || e.message) + "). Nothing was changed." };
+    }
+  }
+  // Atomic, in the directory of the real file: a link (dotfiles, a Nix store)
+  // stays a link. "" or why it cannot be written.
+  function __cdbEx_resetTarget(file) {
+    try {
+      var real = _fs.realpathSync(file), mode = _fs.statSync(real).mode & 511;
+      if (!(mode & 146)) throw new Error("it is write-protected");
+      _fs.accessSync(real, _fs.constants.W_OK);
+      _fs.accessSync(_path.dirname(real), _fs.constants.W_OK);
+      return { real: real, mode: mode, error: "" };
+    } catch (e) { return { error: _path.basename(file) + " cannot be changed (" + (e.code || e.message) + ")." }; }
+  }
+  function __cdbEx_resetReplace(t, buf) {
+    var tmp = t.real + ".cdb-tmp";
+    // A leftover keeps its mode and may be a link: always a new file.
+    try { _fs.unlinkSync(tmp); } catch (e) {}
+    try {
+      var fd = _fs.openSync(tmp, "wx", 384);
+      try { _fs.writeFileSync(fd, buf); _fs.fsyncSync(fd); } finally { _fs.closeSync(fd); }
+      _fs.chmodSync(tmp, t.mode);
+      _fs.renameSync(tmp, t.real);
+      return "";
+    } catch (e) {
+      try { _fs.unlinkSync(tmp); } catch (e2) {}
+      return _path.basename(t.real) + " could not be written (" + (e.code || e.message) + ").";
+    }
+  }
+  // Only folders with such a name, only beyond the five newest, never `fresh`.
+  function __cdbEx_resetPrune(fresh) {
+    if (!fresh) return;
+    try {
+      var root = __cdbEx_resetRoot();
+      _fs.readdirSync(root).map(function (n) { return __cdbEx_RESET_DIR_RE.exec(n); }).filter(function (m) {
+        return !!m && _fs.lstatSync(_path.join(root, m[0])).isDirectory();
+      }).sort(function (a, b) {
+        return a[1] === b[1] ? Number(b[2] || 1) - Number(a[2] || 1) : a[1] < b[1] ? 1 : -1;
+      }).slice(__cdbEx_RESET_KEEP).forEach(function (m) {
+        var full = _path.join(root, m[0]);
+        if (full !== fresh) _fs.rmSync(full, { recursive: true, force: true });
+      });
+    } catch (e) { __cdbEx_log("reset: old backups not removed: " + e.message); }
+  }
+
+  // Setters outside this file, looked up when they run: the modules load after
+  // this one and may be missing. They return (a promise of) what the setter says.
+  var __cdbEx_NO_SETTER = { ok: false, error: "This part of the app is not loaded." };
+  function __cdbEx_resetJira(fields) {
+    var set = globalThis.__cdbJiraPrefSet;
+    return typeof set === "function" ? set(null, fields) : null;
+  }
+  var __cdbEx_RESET_BY = {
+    jira: function () { return __cdbEx_resetJira({ enabled: false }) || __cdbEx_NO_SETTER; },
+    jiraTemplate: function (files) {
+      var r = __cdbEx_resetJira({ template: "" });
+      if (r) return r;
+      var f = __cdbEx_resetRead(files.jira.file, "jira");
+      delete f.obj.template;
+      var w = __cdbEx_writeJson(files.jira.file, f.obj);
+      return w ? { ok: false, error: w } : __cdbEx_NO_SETTER;
+    },
+    // Upstream's file, our switch: that one key, and only in a file that parses.
+    devtools: function (files) {
+      var f = __cdbEx_resetRead(files.devtools.file, "devtools");
+      if (!__cdbEx_ownKey(f.obj, "allowDevTools")) return { ok: true };
+      delete f.obj.allowDevTools;
+      var t = __cdbEx_resetTarget(files.devtools.file);
+      var w = t.error || __cdbEx_resetReplace(t, Buffer.from(JSON.stringify(f.obj, null, 2) + "\n", "utf8"));
+      return w ? { ok: false, error: w } : { ok: true };
+    },
+    // On GNOME the Quick write keys go only when the user agrees in GNOME's own
+    // window; until then they stay stored, and `said` is the module's sentence.
+    shortcutKeys: function () {
+      var c = globalThis.__cdbCustomShortcuts;
+      if (!c || typeof c.reset !== "function") return __cdbEx_NO_SETTER;
+      return Promise.resolve(c.reset()).then(function (r) {
+        if (r && r.ok && r.holdKeys && r.holdKeys.asking) return { ok: true, waiting: String(r.said || "The desktop still asks about the Quick write keys.") };
+        return r;
+      });
+    }
+  };
+  var __cdbEx_RESET_AFTER = {
+    themes: function () {
+      var t = globalThis.__cdbThemes;
+      return t && typeof t.reload === "function" ? t.reload("reset") : __cdbEx_NO_SETTER;
+    },
+    models: function () {
+      var c = globalThis.__cdbCustomModels;
+      if (!c || typeof c.syncRoutes !== "function") return __cdbEx_NO_SETTER;
+      c.syncRoutes();
+      return { ok: true };
+    },
+    shortcuts: function () {
+      var c = globalThis.__cdbCustomShortcuts;
+      if (!c || typeof c._syncGlobalShortcuts !== "function") return __cdbEx_NO_SETTER;
+      return Promise.resolve(c._syncGlobalShortcuts()).then(function () { return { ok: true }; });
+    },
+    prefsPresets: function () { return __cdbEx_pageFeature("prefs-presets") ? { ok: true } : __cdbEx_NO_SETTER; },
+    modelFavorites: function () {
+      var f = globalThis.__cdbModelFavoritesRefresh;
+      if (typeof f !== "function") return __cdbEx_NO_SETTER;
+      f();
+      return { ok: true };
+    },
+    // What js/files_quick_open_main.js mirrors for its worker.
+    quickOpen: function () { process.env.CDB_FILES_QUICK_OPEN = "0"; return { ok: true }; }
+  };
+  // Runs one step; resolves its answer, a refusal for a throw or a timeout.
+  function __cdbEx_resetStep(fn) {
+    return __cdbEx_qwWithin(fn, __cdbEx_RESET_STEP_MS).then(function (r) { return r || { ok: false, error: "no answer" }; },
+      function (e) { return { ok: false, error: (e && e.message) || String(e) }; });
+  }
+
+  // What a reset never touches, in the page's words.
+  var __cdbEx_RESET_KEPT = {
+    themes: ["Your own themes, in the settings files and in the themes.d folder"],
+    features: ["Custom model providers and API keys", "Your Jira site, email, API token and saved queries", "The shortcuts you recorded", "Your instruction presets"],
+    cu: ["Screen sharing permissions", "TPM and KVM access"],
+    models: ["Your providers, their models and API keys"],
+    shortcuts: ["Quick write itself and the keys chosen in Settings > Desktop app"],
+    flags: ["What Anthropic has switched on for your account"],
+    all: ["Your own themes, in the settings files and in the themes.d folder", "Custom model providers, their models and API keys",
+      "Your Jira site, email, API token and saved queries", "Your instruction presets", "The deployment mode and third-party configurations",
+      "Screen sharing permissions", "TPM and KVM access"]
+  };
+  function __cdbEx_resetKept(kind, files) {
+    if (process.platform !== "linux") kind = "models";
+    var kept = __cdbEx_RESET_KEPT[kind].slice();
+    // Older configurations name the web search model inside a provider.
+    var inside = [files.jsonc.obj, files.json.obj].some(function (o) {
+      return __cdbEx_isObj(o.customModels) && Array.isArray(o.customModels.providers) &&
+        o.customModels.providers.some(function (p) { return __cdbEx_isObj(p) && typeof p.webSearch === "string" && !!p.webSearch; });
+    });
+    if (inside && (kind === "models" || kind === "all")) kept.push("A web search model set inside a provider");
+    return kept;
+  }
+
+  // The question before anything is written, the only one: resolves true or false.
+  // `summary`: {kind, saved: [label], byHand: [{label, key}], backupDir, kept}.
+  // Without a living window to ask in, the answer is no.
+  var __cdbEx_RESET_NAMES = { themes: "Themes", features: "Community", cu: "Computer Use", models: "Models", shortcuts: "Custom Shortcuts", flags: "Anthropic" };
+  var __cdbEx_RESET_LIST = 12;
+  function __cdbEx_resetConfirm(sender, summary) {
+    function alive() {
+      try { return !!sender && !(typeof sender.isDestroyed === "function" && sender.isDestroyed()) && !!__cdbEx_senderWindow(sender); } catch (e) { return false; }
+    }
+    function clean(t) { return String(t).replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120); }
+    function list(items) { return items.map(function (t) { return "- " + clean(t); }).join("\n"); }
+    if (!alive()) return Promise.resolve(false);
+    var all = summary.kind === "all", parts = [], hand = summary.byHand, more = summary.saved.length - __cdbEx_RESET_LIST;
+    if (summary.saved.length) {
+      parts.push("Back to default:\n" + list(summary.saved.slice(0, __cdbEx_RESET_LIST)) + (more > 0 ? "\nand " + more + " more" : ""));
+    }
+    // Every one is named: they are the user's own text. A long list as one paragraph.
+    if (hand.length) {
+      parts.push("Written by hand in claude-desktop-extra.jsonc, removed too:\n" + (hand.length <= __cdbEx_RESET_LIST
+        ? list(hand.map(function (x) { return x.label + ": " + x.key; }))
+        : hand.map(function (x) { return clean(x.key); }).join(", ")));
+    }
+    if (summary.backupDir) parts.push("A copy of your settings files is saved in:\n" + summary.backupDir);
+    parts.push("Not touched: " + summary.kept.join("; ") + ".");
+    var title = all ? "Reset all Extra settings?" : "Reset " + __cdbEx_RESET_NAMES[summary.kind] + "?";
+    // A page that goes away while asked is a no, whether the dialog still answers or not.
+    var gone, left = new Promise(function (resolve) { gone = function () { resolve(false); }; });
+    var hooks = typeof sender.once === "function" && typeof sender.removeListener === "function";
+    if (hooks) sender.once("destroyed", gone);
+    return Promise.race([__cdbEx_confirm(sender, title, title, parts.join("\n\n"), "Reset", "reset"), left]).then(function (yes) {
+      if (hooks) { try { sender.removeListener("destroyed", gone); } catch (e) {} }
+      return yes === true && alive();
+    });
+  }
+  function __cdbEx_resetSummary(kind, scan, dir) {
+    return {
+      kind: kind, backupDir: dir, kept: __cdbEx_resetKept(kind, scan.files),
+      saved: scan.sets.filter(function (x) { return !__cdbEx_resetByHand(x); }).map(function (x) { return x.e.label; }),
+      byHand: scan.sets.filter(__cdbEx_resetByHand).map(function (x) { return { label: x.e.label, key: x.e.path.join(".") }; })
+    };
+  }
+
+  function __cdbEx_resetKindError(kind) {
+    var known = process.platform === "linux" ? __cdbEx_RESET_KINDS.concat("all") : ["models", "all"];
+    return typeof kind === "string" && known.indexOf(kind) >= 0 ? "" : "unknown page";
+  }
+  function __cdbEx_resetFail(e) { return { ok: false, error: (e && e.message) || String(e) }; }
+  function __cdbEx_resetPreview(kind) {
+    var bad = __cdbEx_resetKindError(kind);
+    if (bad) return { ok: false, error: bad };
+    return __cdbEx_resetScan(kind).then(function (scan) {
+      if (scan.error) return { ok: false, error: scan.error };
+      var dir = scan.backup.length ? __cdbEx_resetNewDir() : "", token = require("crypto").randomBytes(16).toString("hex");
+      __cdbEx_resetPending = { token: token, kind: kind, dir: dir, scan: scan };
+      return {
+        ok: true, kind: kind, token: token,
+        entries: scan.sets.map(function (x) {
+          return { label: x.e.label, files: x.where.map(function (s) { return _path.basename(scan.files[s].file); }),
+            byHand: __cdbEx_resetByHand(x), restart: x.restart, atDefault: x.atDefault,
+            alsoOn: x.e.pages.filter(function (k) { return k !== kind && kind !== "all"; }) };
+        }),
+        nothing: scan.nothing,
+        restart: scan.sets.some(function (x) { return x.restart; }),
+        kept: __cdbEx_resetKept(kind, scan.files),
+        backupDir: dir
+      };
+    }).then(null, __cdbEx_resetFail);
+  }
+
+  function __cdbEx_resetApply(sender, kind, token) {
+    var bad = __cdbEx_resetKindError(kind);
+    if (bad) return { ok: false, error: bad };
+    if (typeof token !== "string" || !/^[0-9a-f]{32}$/.test(token)) return { ok: false, error: "preview first" };
+    if (__cdbEx_resetBusy) return { ok: false, busy: true, error: "A reset is already running." };
+    var wait = Math.ceil((__cdbEx_resetHoldUntil - Date.now()) / 1000);
+    if (wait > 0) return { ok: false, busy: true, error: "The reset was cancelled. You can try again in " + wait + (wait === 1 ? " second." : " seconds.") };
+    var changed = { ok: false, changed: true, error: "Something changed since the preview. Nothing was reset. Look at the list again." };
+    var was = __cdbEx_resetPending;
+    if (!was || was.token !== token || was.kind !== kind) return changed;
+    __cdbEx_resetBusy = true;
+    // The files as previewed, or the answer that stops here.
+    function fresh() {
+      return __cdbEx_resetScan(kind).then(function (scan) {
+        if (scan.error) return { stop: { ok: false, error: scan.error } };
+        return __cdbEx_resetSame(was.scan, scan) ? { scan: scan } : { stop: changed };
+      });
+    }
+    return Promise.resolve().then(fresh).then(function (first) {
+      if (first.stop) return first.stop;
+      // Nothing is set: nothing to ask, nothing to write.
+      if (!first.scan.sets.length) return { ok: true, kind: kind, results: [], restart: false, pending: false, failed: false, backupDir: "" };
+      return __cdbEx_resetConfirm(sender, __cdbEx_resetSummary(kind, first.scan, was.dir)).then(function (yes) {
+        // The preview stays valid: the page is as it was, the button works again.
+        if (yes !== true) {
+          if (++__cdbEx_resetDeclined > 1) __cdbEx_resetHoldUntil = Date.now() + __cdbEx_RESET_HOLD_MS;
+          return { ok: false, cancelled: true };
+        }
+        __cdbEx_resetDeclined = 0;
+        if (__cdbEx_resetPending === was) __cdbEx_resetPending = null;
+        // Looked at again: the question may have been open for long.
+        return fresh().then(function (now) { return now.stop || __cdbEx_resetWrite(kind, now.scan, was.dir); });
+      });
+    }).then(null, __cdbEx_resetFail).then(function (r) { __cdbEx_resetBusy = false; return r; });
+  }
+  function __cdbEx_resetWrite(kind, scan, dir) {
+    var target = scan.jsonc ? __cdbEx_resetTarget(scan.files.jsonc.file) : null;
+    if (target && target.error) return { ok: false, error: target.error + " Nothing was changed." };
+    var backup = __cdbEx_resetBackup(scan, dir);
+    if (!backup.ok) return backup;
+    var w = target ? __cdbEx_resetReplace(target, scan.jsonc) : "";
+    if (w) return { ok: false, error: w + " No setting was changed.", backupDir: backup.dir };
+    return __cdbEx_resetRun(kind, scan).then(function (r) {
+      __cdbEx_resetPrune(backup.dir);
+      r.backupDir = backup.dir;
+      return r;
+    });
+  }
+  // The .jsonc is done: switch the features back, delete what is left in the
+  // .json in one write, refresh, and say what the files hold afterwards.
+  function __cdbEx_resetRun(kind, scan) {
+    var trouble = [], waiting = "", ran = {}, line = Promise.resolve();
+    function note(match, r) {
+      if (r.waiting) waiting = r.waiting;
+      if (r.ok !== true) scan.sets.forEach(function (x, n) { if (match(x) && !trouble[n]) trouble[n] = r.error || "no answer"; });
+    }
+    scan.sets.forEach(function (x) {
+      var e = x.e;
+      if (e.via) {
+        line = line.then(function () { return __cdbEx_resetStep(function () { return __cdbEx_handlers[e.via[0]].apply(null, e.via.slice(1)); }); })
+          .then(function (r) { note(function (y) { return y === x; }, r); });
+      } else if (e.by && !ran[e.by]) {
+        ran[e.by] = true;
+        line = line.then(function () { return __cdbEx_resetStep(function () { return __cdbEx_RESET_BY[e.by](scan.files); }); })
+          .then(function (r) { note(function (y) { return y.e.by === e.by; }, r); });
+      }
+    });
+    function held(x) { return !!waiting && x.e.path[1] === "holdKeys"; }
+    return line.then(function () {
+      var now = __cdbEx_resetRead(scan.files.json.file, "json").obj;
+      if (!scan.sets.some(function (x) { return !x.e.store && !held(x) && !!__cdbEx_resetPathIn(x.e, now); })) return;
+      var res = __cdbEx_writeCfg(function (cfg) {
+        scan.sets.forEach(function (x) {
+          var at = !x.e.store && !held(x) && __cdbEx_resetPathIn(x.e, cfg);
+          if (!at) return;
+          if (at.length === 1) { delete cfg[at[0]]; return; }
+          delete cfg[at[0]][at[1]];
+          if (!Object.keys(cfg[at[0]]).length) delete cfg[at[0]];
+        });
+      });
+      if (!res.ok) note(function (y) { return !y.e.store; }, res);
+    }).then(function () {
+      return Object.keys(__cdbEx_RESET_AFTER).reduce(function (p, name) {
+        var mine = function (y) { return y.e.after === name; };
+        if (!scan.sets.some(mine)) return p;
+        return p.then(function () { return __cdbEx_resetStep(__cdbEx_RESET_AFTER[name]); }).then(function (r) { note(mine, r); });
+      }, Promise.resolve());
+    }).then(function () {
+      var files = {};
+      Object.keys(scan.files).forEach(function (s) { files[s] = __cdbEx_resetRead(scan.files[s].file, s); });
+      var results = scan.sets.map(function (x, n) {
+        var left = __cdbEx_resetWhere(x.e, files), r = { label: x.e.label, state: "done" };
+        // A file that cannot be read back proves nothing.
+        var blind = x.where.filter(function (s) { return !!files[s].error; });
+        if (held(x)) { r.state = "waiting"; r.reason = waiting; }
+        else if (left.length || blind.length) {
+          r.state = "failed";
+          r.reason = trouble[n] || "It is still in " + _path.basename(files[left[0] || blind[0]].file) + ".";
+        } else if (x.live && (trouble[n] || __cdbEx_resetLive(x.e))) {
+          r.state = "failed";
+          r.reason = trouble[n] || "It is still set in the running app.";
+        } else if (trouble[n]) { r.state = "restart"; r.reason = trouble[n]; }
+        else if (x.restart) r.state = "restart";
+        return r;
+      });
+      // GNOME also asks for keys that were changed in its own window only.
+      if (waiting && !scan.sets.some(held)) results.push({ label: "Quick write keys", state: "waiting", reason: waiting });
+      function any(state) { return results.some(function (r) { return r.state === state; }); }
+      __cdbEx_log("reset (" + kind + "): " + results.map(function (r) { return r.label + ": " + r.state; }).join("; "));
+      return { ok: true, kind: kind, results: results, restart: any("restart"), pending: any("waiting"), failed: any("failed") };
+    });
+  }
+
+  // Pure, read-only: for scripts/tests/core/test-extra-reset-main.mjs.
+  globalThis.__cdbExReset = { remove: __cdbEx_jsoncRemove, scope: __cdbEx_resetScope, pathIn: __cdbEx_resetPathIn, kinds: __cdbEx_RESET_KINDS };
 
   // --- Computer Use on a background display (issue #300) -------------------
   // The setup half of the switch. The executor (js/cu_linux_executor.js) reads
@@ -3316,7 +4209,7 @@
         var on = __cdbEx_qwTexts(st.supported, 12);
         if (on.length) v.help.push("Claude Desktop Extra serves it on " + (on.length > 1 ? on.slice(0, -1).join(", ") + " and " + on[on.length - 1] : on[0]) + ", and in X11 sessions.");
       } else if (st.failed === true) v.help.push("Turn Dictate anywhere off and on again, or restart Claude.");
-      if (!v.setup.length || st.offered === false) v.help.push("For a report, run in a terminal: claude-desktop --diagnose");
+      if (!v.setup.length || st.offered === false) v.help.push("For a report, run in a terminal: " + __cdbEx_cliCmd("--diagnose"));
     }
 
     var refused = __cdbEx_qwObj(st.refused) || {};
@@ -3495,8 +4388,9 @@
   // remote-device lines in main.log). OK only from a fact observed here; any
   // read that fails is "unknown" with its error, never OK.
   //
-  // NEVER BLOCKS: fs.promises only; the one child of a read is `doctor`, through
-  // the cubg exec queue with an 8 s timeout, and only for cdb-cu-status:read.
+  // NEVER BLOCKS: fs.promises only; the children of a read are `doctor` (8 s, only
+  // for cdb-cu-status:read) and loginctl (3 s, __cdbEx_cusSeat), both through the
+  // cubg exec queue.
   // Nothing runs at module load.
   //
   // SECURITY: the caller is remote code and no channel takes an argument. The
@@ -3554,7 +4448,8 @@
   // Local Cowork VM: the KVM sibling of the TPM pieces above. Upstream's own
   // probe needs read/write access to both nodes (and a vhost-vsock module):
   // without it the app offers no "run on your computer" (1P keeps cloud
-  // Cowork; 3P has no Cowork at all). cdb-kvm-access is cdb-tpm-access's
+  // Cowork; 3P runs its tasks on the host, without a shell: upstream's
+  // `vmApartFromTasks`, read in v20.10192.0). cdb-kvm-access is cdb-tpm-access's
   // sibling with two links: the udev rule and a modules-load.d entry.
   var __cdbEx_KVM_DEV = "/dev/kvm";
   var __cdbEx_VSOCK_DEV = "/dev/vhost-vsock";
@@ -3574,10 +4469,9 @@
     "vhost_vsock\n";
   var __cdbEx_KVM_RULE_LINE = __cdbEx_KVM_RULE_TEXT.split("\n").filter(function (l) { return l && l.charAt(0) !== "#"; }).join("\n");
   var __cdbEx_KVM_MCONF_LINE = __cdbEx_KVM_MCONF_TEXT.split("\n").filter(function (l) { return l && l.charAt(0) !== "#"; }).join("\n");
-  // What cdb-kvm-access runs after it changed the links (enable / disable).
+  // What cdb-kvm-access runs after it set the links (enable).
   var __cdbEx_KVM_APPLY = "modprobe vhost_vsock\nudevadm control --reload\n" +
     "udevadm trigger --action=change --subsystem-match=misc --sysname-match=kvm --sysname-match=vhost-vsock";
-  var __cdbEx_KVM_APPLY_OFF = "udevadm control --reload";
   var __cdbEx_KVM_NIXOS_OPT = "programs.claude-desktop-extra.kvmAccess.enable = true;";
   // Upstream's probe tells "module not loaded" from "kernel without it" by this
   // directory for the running kernel.
@@ -3593,14 +4487,31 @@
   var __cdbEx_CUS_LOG_TAIL = 512 * 1024;
   var __cdbEx_CUS_LOG_SLACK_MS = 2000;
   var __cdbEx_CUS_FRAME_RE = /connect frame sent: device_id (keyed|keyless|none)(?: \((.*)\))?/;
+  // main.log is rotated at 10 MiB, checked after each write: main.log -> main1.log
+  // -> ... -> main4.log (20.3155.2). A long run can begin in one of those.
+  var __cdbEx_CUS_LOG_OLD = 4;
+  var __cdbEx_CUS_LOG_CHUNK = 256 * 1024;
+  // Upstream writes one line per cause when it cannot read or make its device key,
+  // and one when that works again (20.3155.2):
+  //   [device-registry] hardware key read failed (no_tpm) after 12 ms; no resume
+  //   from sleep seen, app up 4 s: Error: hardwareKeyUnavailable:
+  //   TPM2_CreatePrimary failed: TPM_RC 0x000009a2 (and no persistent storage root key)
+  // 0x9a2 is a wrong password for the owner hierarchy: upstream uses the empty one.
+  // _diag_key_state in scripts/claude-desktop-launcher.sh decides the same way.
+  var __cdbEx_CUS_KEY_RE = /\[device-registry\] hardware key read (?:failed \(([a-z_]+)\)|works again\b)(.*)$/;
+  var __cdbEx_CUS_OWNER_RE = /TPM2_CreatePrimary failed: TPM_RC 0x0*9a2\b/i;
   var __cdbEx_CUS_DO_RE = /connecting DO bridge with:/;
+  // The first line of every start. A second start while the app runs (a click on its
+  // icon, a claude:// link) writes it too: only one from this run's first minute is its own.
+  var __cdbEx_CUS_BEGIN = "Starting app {";
+  var __cdbEx_CUS_BEGIN_MS = 60000;
   var __cdbEx_CUS_TS_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})/;
   var __cdbEx_CUS_BRIDGES = ["kwin-portal-bridge", "wlroots-bridge", "gnome-portal-bridge", "x11-bridge"];
   var __cdbEx_CUS_NOTES = {
     desktop: "Claude's Code sessions see and control your screen through this.",
     tpm: "Claude keeps this computer's device identity key in the TPM; cloud tasks trust only a device with that key.",
     cloud: "Cloud tasks reach this screen only through a keyed device that offers computer tools.",
-    kvm: "The local Cowork VM runs on KVM. Without access the app offers only cloud Cowork (in 3P mode, no Cowork at all).",
+    kvm: "The local Cowork VM runs on KVM. Without access the app offers only cloud Cowork (in 3P mode, tasks still run here, without a shell).",
     vsock: "The app talks to the local VM over vhost-vsock.",
     vmTools: "What the app found when it checked for the local VM in this run: QEMU, OVMF firmware and virtiofsd.",
     vm: "Whether the local Cowork VM is running now (it starts when you open Cowork or a scheduled task runs)."
@@ -3611,6 +4522,12 @@
   }
   function __cdbEx_cusErr(e) { return (e && (e.code || e.message)) || String(e); }
 
+  // The combined helper (packaging/udev/cdb-cowork-access): both parts, one
+  // password. pkexec runs it under its own action only when that file is there.
+  var __cdbEx_COWORK_POLICY = "/usr/share/polkit-1/actions/io.github.patrickjaja.claude-desktop-extra.cowork-access.policy";
+  function __cdbEx_cusCoworkHelper() {
+    return process.resourcesPath ? _path.join(process.resourcesPath, "linux-udev", "cdb-cowork-access") : "";
+  }
   function __cdbEx_cusHelper() {
     return process.resourcesPath ? _path.join(process.resourcesPath, "linux-udev", "cdb-tpm-access") : "";
   }
@@ -3703,9 +4620,14 @@
   // /dev/tpmrm0 and the rule link. dev: ok | denied | absent | error.
   // link: absent | ours | stale | foreign | file | error.
   function __cdbEx_cusTpm() {
+    var dir = _path.dirname(__cdbEx_TPM_DEV);
     return Promise.all([__cdbEx_cusDevOf(__cdbEx_TPM_DEV), __cdbEx_cusLinkOf(__cdbEx_TPM_LINK, __cdbEx_cusKnownRule),
-      __cdbEx_cusIdNames(__cdbEx_CUS_PASSWD), __cdbEx_cusIdNames(__cdbEx_CUS_GROUP)]).then(function (a) {
-      return { dev: __cdbEx_cusNamed(a[0], a[2], a[3]), link: a[1] };
+      __cdbEx_cusIdNames(__cdbEx_CUS_PASSWD), __cdbEx_cusIdNames(__cdbEx_CUS_GROUP),
+      _fs.promises.readdir(dir).then(null, function () { return []; })]).then(function (a) {
+      // Every resource manager node: the rule covers them all.
+      var nodes = a[4].filter(function (n) { return /^tpmrm[0-9]+$/.test(n); })
+        .sort(function (x, y) { return x.slice(5) - y.slice(5); }).map(function (n) { return dir + "/" + n; });
+      return { dev: Object.assign({}, __cdbEx_cusNamed(a[0], a[2], a[3]), { nodes: nodes }), link: a[1] };
     });
   }
 
@@ -3766,6 +4688,45 @@
     return next();
   }
 
+  // Who sits at this computer's screen: "mine" when the active session of seat0
+  // belongs to this user, else "other", or "unknown" (no loginctl, no logind, no
+  // answer). The rule's uaccess tag gives the device to exactly that user, and to
+  // nobody without logind, so only "mine" gets anything from an Enable. The polkit
+  // actions ask the same (allow_any and allow_inactive are "no").
+  var __cdbEx_CUS_LOGINCTL = ["/usr/bin/loginctl", "/bin/loginctl", "/run/current-system/sw/bin/loginctl"];
+  var __cdbEx_CUS_SEAT_MS = 3000;
+  var __cdbEx_cusSeatP = null;
+  function __cdbEx_cusSeat() {
+    if (__cdbEx_cusSeatP) return __cdbEx_cusSeatP; // the gates of one read share it
+    var tool = null;
+    try { tool = globalThis.__cdbToolPath ? globalThis.__cdbToolPath.which("loginctl") : null; } catch (e) { tool = null; }
+    var i = 0;
+    function find() {
+      if (tool || i >= __cdbEx_CUS_LOGINCTL.length) return Promise.resolve(tool);
+      var c = __cdbEx_CUS_LOGINCTL[i++];
+      return __cdbEx_cubgExecutable(c).then(function (y) { if (y) tool = c; return find(); });
+    }
+    function ask(args, re) {
+      return __cdbEx_cubgExec(tool, args, process.env, 64 * 1024, __cdbEx_CUS_SEAT_MS).then(function (r) {
+        var m = r.ok ? re.exec(r.stdout) : null;
+        return m ? m[1] : null;
+      });
+    }
+    var p = find().then(function () {
+      if (!tool) return "unknown";
+      return ask(["show-seat", "seat0", "-p", "ActiveSession"], /^ActiveSession=([A-Za-z0-9_]*)$/m).then(function (id) {
+        if (id === null) return "unknown";
+        if (!id) return "other";
+        return ask(["show-session", id, "-p", "User"], /^User=(\d+)$/m).then(function (uid) {
+          return uid === null ? "unknown" : Number(uid) === process.getuid() ? "mine" : "other";
+        });
+      });
+    }).then(null, function () { return "unknown"; });
+    __cdbEx_cusSeatP = p;
+    p.then(function () { if (__cdbEx_cusSeatP === p) __cdbEx_cusSeatP = null; });
+    return p;
+  }
+
   // Where Enable/Disable can run as a button, and what to show instead. `acc`
   // (an __cdbEx_ACCESS entry, TPM when absent) names the helper.
   function __cdbEx_cusGate(acc) {
@@ -3774,7 +4735,8 @@
       Promise.all(__cdbEx_CUS_CONTAINER.map(__cdbEx_cusExists)),
       _fs.promises.stat(__cdbEx_CUS_UDEV_SOCK).then(function (st) { return st.isSocket(); }, function () { return false; }),
       __cdbEx_cusPkexec(),
-      __cdbEx_cusHelperCheck(acc)
+      __cdbEx_cusHelperCheck(acc),
+      __cdbEx_cusSeat()
     ]).then(function (a) {
       var g = {
         appimage: !!process.env.CLAUDE_APPIMAGE_PATH,
@@ -3784,7 +4746,9 @@
         pkexec: a[3],
         helper: a[4]
       };
-      g.button = !!(g.pkexec && g.helper.safe && g.udev && !g.appimage && !g.nixos && !g.container);
+      // Inside a container the host's seat cannot be seen; the commands go there anyway.
+      g.noSeat = !g.container && g.udev && a[5] !== "mine";
+      g.button = !!(g.pkexec && g.helper.safe && g.udev && !g.appimage && !g.nixos && !g.container && !g.noSeat);
       return g;
     });
   }
@@ -3797,8 +4761,13 @@
       "sudo udevadm control --reload\n" +
       "sudo udevadm trigger --action=change --subsystem-match=tpmrm";
   }
-  function __cdbEx_cusRm() {
-    return "sudo rm -f " + __cdbEx_cusQuote(__cdbEx_TPM_LINK) + "\nsudo udevadm control --reload";
+  // Disable by hand: every step of the helper's disable. Without the last one the
+  // user keeps the access: logind puts the ACL back from udev's sticky TAGS.
+  // `dev`: the TPM as __cdbEx_cusTpm found it; without a node (a container) the usual one.
+  function __cdbEx_cusRm(dev) {
+    return "sudo rm -f " + __cdbEx_cusQuote(__cdbEx_TPM_LINK) + "\nsudo udevadm control --reload\n" +
+      "sudo udevadm trigger --action=change --subsystem-match=tpmrm\nsudo udevadm settle --timeout=10\n" +
+      "sudo setfacl -b " + (dev.nodes.length ? dev.nodes : [__cdbEx_TPM_DEV]).join(" ");
   }
   function __cdbEx_cusHelperCmd(g, verb) {
     return "sudo " + __cdbEx_cusQuote(g.helper.path) + " " + verb;
@@ -3810,37 +4779,49 @@
   function __cdbEx_cusPkexecCmd(g, verb) {
     return __cdbEx_cusQuote(g.pkexec) + " " + __cdbEx_cusQuote(g.helper.path) + " " + verb;
   }
-  function __cdbEx_cusPkexecAct(g, verb) {
+  function __cdbEx_cusPkexecAct(g, verb, dev) {
     var act = { kind: "pkexec", command: __cdbEx_cusPkexecCmd(g, verb), link: __cdbEx_TPM_LINK, apply: __cdbEx_TPM_APPLY };
     if (verb === "enable") {
       // The helper links the rule next to itself (readlink -f of its own path).
       act.target = _path.dirname(g.helper.path) + "/" + __cdbEx_TPM_RULE;
       act.rule = __cdbEx_TPM_RULE_LINE;
       act.undo = __cdbEx_cusPkexecCmd(g, "disable");
-      act.undoManual = "sudo rm -f " + __cdbEx_cusQuote(__cdbEx_TPM_LINK) + " && sudo udevadm control --reload";
+      act.undoManual = __cdbEx_cusRm(dev);
     }
     return act;
   }
 
-  function __cdbEx_cusEnableAct(g, link) {
+  // The group way in, for a session the rule gives nothing: the groups of these
+  // device nodes that are denied. Never root's own group. null: no such group.
+  function __cdbEx_cusGroupCmd(g, devs) {
+    var groups = [];
+    devs.forEach(function (d) {
+      if (d.state === "denied" && /^[a-z_][a-z0-9_-]*$/.test(d.group) && d.group !== "root" && groups.indexOf(d.group) < 0) groups.push(d.group);
+    });
+    if (!groups.length) return null;
+    if (g.nixos) return "users.users.<your name>.extraGroups = [ " + groups.map(function (n) { return "\"" + n + "\""; }).join(" ") + " ];";
+    return groups.map(function (n) { return "sudo usermod -aG " + n + " \"$USER\""; }).join("\n");
+  }
+  function __cdbEx_cusEnableAct(g, link, dev) {
+    if (g.noSeat) return { kind: "noseat", text: __cdbEx_cusGroupCmd(g, [dev]) };
     var stale = link.state === "stale";
     if (g.nixos) return { kind: "nixos", text: __cdbEx_TPM_NIXOS_OPT };
     if (g.container || !g.udev) return { kind: "command", text: __cdbEx_cusTee(stale), where: "host" };
     if (g.appimage) return { kind: "command", text: __cdbEx_cusTee(stale), where: "here" };
-    if (g.button) return __cdbEx_cusPkexecAct(g, "enable");
+    if (g.button) return __cdbEx_cusPkexecAct(g, "enable", dev);
     if (g.helper.safe) return { kind: "command", text: __cdbEx_cusHelperCmd(g, "enable"), where: "here" };
     return { kind: "command", text: __cdbEx_cusTee(stale), where: "here" };
   }
-  function __cdbEx_cusDisableAct(g, link) {
+  function __cdbEx_cusDisableAct(g, link, dev) {
     if (link.state === "ours" || link.state === "stale") {
-      if (g.container || !g.udev) return { kind: "command", text: __cdbEx_cusRm(), where: "host" };
-      if (g.button) return __cdbEx_cusPkexecAct(g, "disable");
+      if (g.container || !g.udev) return { kind: "command", text: __cdbEx_cusRm(dev), where: "host" };
+      if (g.button) return __cdbEx_cusPkexecAct(g, "disable", dev);
       if (g.helper.safe) return { kind: "command", text: __cdbEx_cusHelperCmd(g, "disable"), where: "here" };
-      return { kind: "command", text: __cdbEx_cusRm(), where: "here" };
+      return { kind: "command", text: __cdbEx_cusRm(dev), where: "here" };
     }
     // The AppImage's own copy of the rule: a regular file the user wrote.
     if (link.state === "file" && g.appimage) {
-      return { kind: "command", text: __cdbEx_cusRm(), where: g.container ? "host" : "here" };
+      return { kind: "command", text: __cdbEx_cusRm(dev), where: g.container ? "host" : "here" };
     }
     return null;
   }
@@ -3858,12 +4839,12 @@
   // nothing right now still carries its command, plus `disabled` (the reason).
   var __cdbEx_CUS_NOOP_ENABLE = "Already enabled - the rule link is installed";
   var __cdbEx_CUS_NOOP_DISABLE = "Nothing to remove - no rule link from this package is installed";
-  function __cdbEx_cusActs(g, link) {
-    var en = __cdbEx_cusEnableAct(g, link);
+  function __cdbEx_cusActs(g, link, dev) {
+    var en = __cdbEx_cusEnableAct(g, link, dev);
     if (link.state === "ours" || link.state === "file") en.disabled = __cdbEx_CUS_NOOP_ENABLE;
     else if (link.state === "foreign") en.disabled = "Another file is installed at " + __cdbEx_TPM_LINK + " - it is not replaced";
     var live = link.state === "ours" || link.state === "stale" || (link.state === "file" && g.appimage);
-    var dis = __cdbEx_cusDisableAct(g, live ? link : { state: "ours" });
+    var dis = __cdbEx_cusDisableAct(g, live ? link : { state: "ours" }, dev);
     if (!live) dis.disabled = __cdbEx_CUS_NOOP_DISABLE;
     return { enable: en, disable: dis };
   }
@@ -3880,7 +4861,7 @@
       return out;
     }
     if (g) {
-      var acts = __cdbEx_cusActs(g, link);
+      var acts = __cdbEx_cusActs(g, link, d);
       out.enable = acts.enable;
       out.disable = acts.disable;
     }
@@ -3934,7 +4915,7 @@
   // announce at or after this process started (2 s slack, local timestamps).
   function __cdbEx_cusLog() {
     var file = _path.join(_app.getPath("userData"), "logs", "main.log");
-    var start = Date.now() - process.uptime() * 1000 - __cdbEx_CUS_LOG_SLACK_MS;
+    var start = __cdbEx_STARTED - __cdbEx_CUS_LOG_SLACK_MS;
     return _fs.promises.open(file, "r").then(function (fh) {
       return fh.stat().then(function (st) {
         var len = Math.min(st.size, __cdbEx_CUS_LOG_TAIL);
@@ -3942,9 +4923,9 @@
         var buf = Buffer.alloc(len);
         return fh.read(buf, 0, len, off).then(function (r) {
           var text = buf.slice(0, r.bytesRead).toString("utf8");
-          var lines = text.split("\n");
+          var lines = text.split(/\r?\n/);
           if (off > 0) lines.shift();
-          var out = { file: file, frame: null, announce: null, rotated: false };
+          var out = { file: file, frame: null, announce: null, run: null, rotated: false };
           var firstTs = null;
           for (var i = 0; i < lines.length; i++) {
             var ts = __cdbEx_cusTs(lines[i]);
@@ -3961,11 +4942,92 @@
         });
       }).then(function (v) { return fh.close().then(function () { return v; }, function () { return v; }); },
         function (e) { return fh.close().then(function () { throw e; }, function () { throw e; }); });
+    }).then(function (out) {
+      return __cdbEx_cusRunKey(file, start).then(null, function () { return { key: null, frame: null, whole: false }; })
+        .then(function (run) { out.run = run; return out; });
     }).then(null, function (e) {
       return { file: file, error: e && e.code === "ENOENT" ? "main.log not found" : "main.log: " + __cdbEx_cusErr(e) };
     });
   }
 
+  // The lines about the device key in one log file, all of it, in small reads. `old`:
+  // the file also has lines from before `start`.
+  function __cdbEx_cusKeyLines(file, start) {
+    var out = { lines: [], old: false }, first, words = [__cdbEx_CUS_BEGIN, "hardware key read ", "connect frame sent: device_id "];
+    function take(text) {
+      if (first === undefined) {
+        first = text.split("\n").map(__cdbEx_cusTs).filter(function (t) { return t !== null; })[0];
+        out.old = first < start;
+      }
+      if (!words.some(function (w) { return text.indexOf(w) >= 0; })) return;
+      text.split(/\r?\n/).forEach(function (l) {
+        var ts = words.some(function (w) { return l.indexOf(w) >= 0; }) ? __cdbEx_cusTs(l) : null;
+        if (ts !== null && ts >= start) out.lines.push(l);
+      });
+    }
+    return _fs.promises.open(file, "r").then(function (fh) {
+      var buf = Buffer.alloc(__cdbEx_CUS_LOG_CHUNK), rest = [];
+      function next() {
+        return fh.read(buf, 0, buf.length, null).then(function (r) {
+          var end = r.bytesRead ? buf.lastIndexOf(10, r.bytesRead - 1) : 0;
+          // A line that goes on in the next piece waits for it.
+          if (r.bytesRead && end < 0) { rest.push(Buffer.from(buf.subarray(0, r.bytesRead))); return next(); }
+          var text = Buffer.concat(rest.concat([buf.subarray(0, r.bytesRead ? end + 1 : 0)])).toString("utf8");
+          rest = r.bytesRead ? [Buffer.from(buf.subarray(end + 1, r.bytesRead))] : [];
+          if (text) take(text);
+          return r.bytesRead ? next() : out;
+        });
+      }
+      return next().then(function (v) { return fh.close().then(function () { return v; }, function () { return v; }); },
+        function (e) { return fh.close().then(function () { throw e; }, function () { throw e; }); });
+    });
+  }
+  // What this whole run said about its device key: { key, frame, whole }. One failure
+  // line is written once, hours before anybody looks. whole: the logs reach back to
+  // the start of the run.
+  function __cdbEx_cusRunKey(file, start) {
+    var lines = [];
+    function read(n) {
+      return __cdbEx_cusKeyLines(n ? file.replace(/\.log$/, n + ".log") : file, start).then(function (r) {
+        lines = r.lines.concat(lines);
+        var run = { key: null, frame: null, whole: false };
+        lines.forEach(function (l) {
+          var m = __cdbEx_CUS_FRAME_RE.exec(l), key = __cdbEx_CUS_KEY_RE.exec(l);
+          if (l.indexOf(__cdbEx_CUS_BEGIN) >= 0) run.whole = run.whole || __cdbEx_cusTs(l) < start + __cdbEx_CUS_BEGIN_MS;
+          else if (key) run.key = { failed: key[1] || "", said: key[2] };
+          else if (m) {
+            run.frame = { kind: m[1], reason: m[2] || null };
+            if (m[1] === "keyed") run.key = null; // that needed the key
+          }
+        });
+        run.whole = run.whole || r.old;
+        if (run.whole || n >= __cdbEx_CUS_LOG_OLD) return run;
+        return read(n + 1).then(null, function () { return run; });
+      });
+    }
+    return read(0);
+  }
+
+  // The TPM opens, but the app has no use of it: "owner" (it has an owner
+  // password), "unusable" (cause not known) or "". A failed open ("os error") says
+  // only that there was no access then. row_pk_enclave is upstream's word for a key
+  // it could not read, for a log whose failure line is gone. "unknown": nothing about
+  // it, and the start of this run is gone from the logs.
+  function __cdbEx_cusKeyState(log) {
+    if (log.error) return "";
+    var k = log.run.key, f = log.run.frame;
+    if (k) {
+      if (k.failed !== "no_tpm" || /\(os error \d+\)/.test(k.said)) return "";
+      return __cdbEx_CUS_OWNER_RE.test(k.said) ? "owner" : "unusable";
+    }
+    if (f && f.kind === "keyless" && f.reason === "row_pk_enclave") return "unusable";
+    return log.run.whole || (f && f.kind === "keyed") ? "" : "unknown";
+  }
+  var __cdbEx_CUS_KEY_FACTS = {
+    owner: "The TPM has an owner password, so Claude cannot create its device key.",
+    unusable: "Claude can open the TPM but could not use it.",
+    unknown: "Claude can open the TPM; its log no longer reaches back to its start, so whether the key works is not known."
+  };
   function __cdbEx_cusCloudRow(log, tpm, d) {
     if (log.error) return __cdbEx_cusRow("unknown", log.error, "cloud");
     var f = log.frame;
@@ -3977,13 +5039,14 @@
       var why = f.kind === "none" ? "no device id" : (f.reason || "no reason given");
       if (tpm.state === "absent") return __cdbEx_cusRow("na", "device keyless (" + why + ") - this computer has no TPM 2.0", "cloud");
       if (tpm.state === "ok") {
+        var diagnose = __cdbEx_cliCmd("--diagnose");
         if (f.reason === "row_pk_no_row") {
-          return __cdbEx_cusRow("action", "device keyless (row_pk_no_row) - open the Cowork tab so claude.ai registers this computer's TPM key; if it stays keyless, run claude-desktop --diagnose", "cloud");
+          return __cdbEx_cusRow("action", "device keyless (row_pk_no_row) - open the Cowork tab so claude.ai registers this computer's TPM key; if it stays keyless, run " + diagnose, "cloud");
         }
         if (f.reason === "row_pk_directory") {
-          return __cdbEx_cusRow("action", "device keyless (row_pk_directory) - could not reach claude.ai to look up this computer's TPM key; check the connection and restart Claude, or run claude-desktop --diagnose", "cloud");
+          return __cdbEx_cusRow("action", "device keyless (row_pk_directory) - could not reach claude.ai to look up this computer's TPM key; check the connection and restart Claude, or run " + diagnose, "cloud");
         }
-        return __cdbEx_cusRow("action", "device keyless (" + why + ") although the TPM is accessible - run claude-desktop --diagnose", "cloud");
+        return __cdbEx_cusRow("action", "device keyless (" + why + ") although the TPM is accessible - run " + diagnose, "cloud");
       }
       return __cdbEx_cusRow("action", "device keyless (" + why + ") - TPM not accessible, see above", "cloud");
     }
@@ -4400,11 +5463,12 @@
     if (hasRule) return __cdbEx_cusRow("action", "no permission " + __cdbEx_cusDevWho(d) + " - rule enabled, but this session got no access", "kvm");
     return __cdbEx_cusRow("action", "no permission " + __cdbEx_cusDevWho(d), "kvm");
   }
-  function __cdbEx_cusVsockRow(k) {
+  function __cdbEx_cusVsockRow(k, nixos) {
     var d = k.vsock;
     if (d.state === "ok") return __cdbEx_cusRow("ok", __cdbEx_VSOCK_DEV + " accessible", "vsock");
     if (d.state === "denied") return __cdbEx_cusRow("action", "no permission " + __cdbEx_cusDevWho(d), "vsock");
     if (d.state === "absent") {
+      if (nixos) return __cdbEx_cusRow("action", "missing - the kvmAccess option loads its module (vhost_vsock)", "vsock");
       return k.modules ? __cdbEx_cusRow("action", "module not loaded (vhost_vsock)", "vsock")
         : __cdbEx_cusRow("na", "kernel without vhost-vsock", "vsock");
     }
@@ -4437,38 +5501,44 @@
       "sudo udevadm control --reload\n" +
       "sudo udevadm trigger --action=change --subsystem-match=misc --sysname-match=kvm --sysname-match=vhost-vsock";
   }
-  function __cdbEx_cusKvmRm() {
+  // As __cdbEx_cusRm. The devices that exist: a missing one has no access entry.
+  // For the host of a container both, its devices cannot be seen from in here.
+  function __cdbEx_cusKvmRm(g, k) {
+    var host = g.container || !g.udev;
+    var nodes = [[k.kvm, __cdbEx_KVM_DEV], [k.vsock, __cdbEx_VSOCK_DEV]].filter(function (n) { return host || n[0].state !== "absent"; });
     return "sudo rm -f " + __cdbEx_cusQuote(__cdbEx_KVM_LINK) + " " + __cdbEx_cusQuote(__cdbEx_KVM_MLINK) +
-      "\nsudo udevadm control --reload";
+      "\nsudo udevadm control --reload\n" +
+      "sudo udevadm trigger --action=change --subsystem-match=misc --sysname-match=kvm --sysname-match=vhost-vsock\nsudo udevadm settle --timeout=10" +
+      (nodes.length ? "\nsudo setfacl -b " + nodes.map(function (n) { return n[1]; }).join(" ") : "");
   }
-  function __cdbEx_cusKvmPkexecAct(g, verb) {
+  function __cdbEx_cusKvmPkexecAct(g, k, verb) {
     var enable = verb === "enable";
-    var act = { kind: "pkexec", command: __cdbEx_cusPkexecCmd(g, verb), link: __cdbEx_KVM_LINK,
-      apply: enable ? __cdbEx_KVM_APPLY : __cdbEx_KVM_APPLY_OFF, mlink: __cdbEx_KVM_MLINK };
+    var act = { kind: "pkexec", command: __cdbEx_cusPkexecCmd(g, verb), link: __cdbEx_KVM_LINK, mlink: __cdbEx_KVM_MLINK };
     if (enable) {
+      act.apply = __cdbEx_KVM_APPLY;
       act.target = _path.dirname(g.helper.path) + "/" + __cdbEx_KVM_RULE;
       act.rule = __cdbEx_KVM_RULE_LINE;
       act.mtarget = _path.dirname(g.helper.path) + "/" + __cdbEx_KVM_MCONF;
       act.mconf = __cdbEx_KVM_MCONF_LINE;
       act.undo = __cdbEx_cusPkexecCmd(g, "disable");
-      act.undoManual = "sudo rm -f " + __cdbEx_cusQuote(__cdbEx_KVM_LINK) + " " + __cdbEx_cusQuote(__cdbEx_KVM_MLINK) +
-        " && sudo udevadm control --reload";
+      act.undoManual = __cdbEx_cusKvmRm(g, k);
     }
     return act;
   }
   function __cdbEx_cusKvmEnableAct(g, k) {
+    if (g.noSeat) return { kind: "noseat", text: __cdbEx_cusGroupCmd(g, [k.kvm, k.vsock]) };
     if (g.nixos) return { kind: "nixos", text: __cdbEx_KVM_NIXOS_OPT };
     if (g.container || !g.udev) return { kind: "command", text: __cdbEx_cusKvmTee(k), where: "host" };
     if (g.appimage) return { kind: "command", text: __cdbEx_cusKvmTee(k), where: "here" };
-    if (g.button) return __cdbEx_cusKvmPkexecAct(g, "enable");
+    if (g.button) return __cdbEx_cusKvmPkexecAct(g, k, "enable");
     if (g.helper.safe) return { kind: "command", text: __cdbEx_cusHelperCmd(g, "enable"), where: "here" };
     return { kind: "command", text: __cdbEx_cusKvmTee(k), where: "here" };
   }
-  function __cdbEx_cusKvmDisableAct(g) {
-    if (g.container || !g.udev) return { kind: "command", text: __cdbEx_cusKvmRm(), where: "host" };
-    if (g.button) return __cdbEx_cusKvmPkexecAct(g, "disable");
+  function __cdbEx_cusKvmDisableAct(g, k) {
+    if (g.container || !g.udev) return { kind: "command", text: __cdbEx_cusKvmRm(g, k), where: "host" };
+    if (g.button) return __cdbEx_cusKvmPkexecAct(g, k, "disable");
     if (g.helper.safe) return { kind: "command", text: __cdbEx_cusHelperCmd(g, "disable"), where: "here" };
-    return { kind: "command", text: __cdbEx_cusKvmRm(), where: "here" };
+    return { kind: "command", text: __cdbEx_cusKvmRm(g, k), where: "here" };
   }
   var __cdbEx_CUS_KVM_NOOP_ENABLE = "Already enabled - the rule and module links are installed";
   var __cdbEx_CUS_KVM_NOOP_DISABLE = "Nothing to remove - no link from this package is installed";
@@ -4484,10 +5554,12 @@
     // counts like a foreign one, never as enabled.
     var foreign = k.link.state === "foreign" ? __cdbEx_KVM_LINK : k.mlink.state === "foreign" ? __cdbEx_KVM_MLINK : null;
     var unread = k.link.state === "error" ? __cdbEx_KVM_LINK : k.mlink.state === "error" ? __cdbEx_KVM_MLINK : null;
-    if (inst(k.link) && inst(k.mlink)) en.disabled = __cdbEx_CUS_KVM_NOOP_ENABLE;
+    // kvmAccess on NixOS (flake.nix) installs the rule file and names the module in
+    // boot.kernelModules: there is never a modules-load file of ours.
+    if (inst(k.link) && (inst(k.mlink) || g.nixos)) en.disabled = g.nixos ? "Already enabled in your NixOS configuration" : __cdbEx_CUS_KVM_NOOP_ENABLE;
     else if (foreign) en.disabled = "Another file is installed at " + foreign + " - it is not replaced";
     else if (unread) en.disabled = "Could not read " + unread + " - it is not replaced";
-    var dis = __cdbEx_cusKvmDisableAct(g);
+    var dis = __cdbEx_cusKvmDisableAct(g, k);
     if (!live(k.link) && !live(k.mlink)) dis.disabled = __cdbEx_CUS_KVM_NOOP_DISABLE;
     return { enable: en, disable: dis };
   }
@@ -4498,7 +5570,7 @@
   var __cdbEx_ACCESS = {
     tpm: {
       id: "tpm", what: "TPM", helper: "cdb-tpm-access", helperPath: __cdbEx_cusHelper, maxExit: 5,
-      changedRe: /^cdb-tpm-access: (?:(?:enabled|re-pointed|disabled)\b|already disabled \(acl cleared)/,
+      changedRe: /^cdb-tpm-access: (?:(?:enabled|re-pointed|disabled)\b|already disabled \((?:.*; )?acl cleared: )/,
       confirm: __cdbEx_CUS_TPM_CONFIRM,
       question: "Let Claude Desktop use this computer's TPM for its device identity key?",
       lock: { busy: false, holdUntil: 0, disHoldUntil: 0 },
@@ -4509,14 +5581,14 @@
           var row = __cdbEx_cusTpmRow(t, g);
           return { g: g, enable: row.enable, disable: row.disable, fallback: function (verb) {
             return g.helper.safe ? __cdbEx_cusHelperCmd(g, verb)
-              : (verb === "enable" ? __cdbEx_cusTee(t.link.state === "stale") : __cdbEx_cusRm());
+              : (verb === "enable" ? __cdbEx_cusTee(t.link.state === "stale") : __cdbEx_cusRm(t.dev));
           } };
         });
       }
     },
     kvm: {
       id: "kvm", what: "KVM", helper: "cdb-kvm-access", helperPath: __cdbEx_cusKvmHelper, maxExit: 6,
-      changedRe: /^cdb-kvm-access: (?:(?:enabled|re-pointed|disabled)\b|already disabled \(acl cleared)/,
+      changedRe: /^cdb-kvm-access: (?:(?:enabled|re-pointed|disabled)\b|already disabled \((?:.*; )?acl cleared: )/,
       confirm: __cdbEx_CUS_KVM_CONFIRM,
       question: "Let Claude Desktop use this computer's virtualization devices for the local Cowork VM?",
       lock: { busy: false, holdUntil: 0, disHoldUntil: 0 },
@@ -4526,12 +5598,229 @@
           var g = a[1];
           var acts = __cdbEx_cusKvmActs(g, k);
           return { g: g, enable: acts.enable, disable: acts.disable, fallback: function (verb) {
-            return g.helper.safe ? __cdbEx_cusHelperCmd(g, verb) : (verb === "enable" ? __cdbEx_cusKvmTee(k) : __cdbEx_cusKvmRm());
+            return g.helper.safe ? __cdbEx_cusHelperCmd(g, verb) : (verb === "enable" ? __cdbEx_cusKvmTee(k) : __cdbEx_cusKvmRm(g, k));
           } };
         });
       }
     }
   };
+
+  // --- Cowork (Linux), "Set up": both permissions in one go --------------------
+  // What is missing, and how it can be set here. The read shows it and the Set up
+  // handler computes it again from the devices: the page never says what to do.
+  var __cdbEx_SETUP = { id: "setup", what: "Cowork", helper: "cdb-cowork-access", helperPath: __cdbEx_cusCoworkHelper,
+    lock: { busy: false, holdUntil: 0, disHoldUntil: 0 } };
+  var __cdbEx_CUS_OS_RELEASE = ["/etc/os-release", "/usr/lib/os-release"];
+
+  function __cdbEx_cusPolicyFile() {
+    return _fs.promises.stat(__cdbEx_COWORK_POLICY).then(function (st) { return st.isFile(); }, function () { return false; });
+  }
+
+  // os-release as { family, ostree, debian12 }. Twin of the wrapper in
+  // patches/linux/fix_cowork_install_hint_linux.nim, which gives Cowork's own
+  // popup the same commands: family tokens and package names must stay equal
+  // (test-cu-status-main.mjs runs both over one list). The page names only what is
+  // missing, the popup always QEMU and the firmware; and for an unknown
+  // distribution the page has no command where the popup keeps upstream's apt text.
+  function __cdbEx_cusOs() {
+    function read(i) {
+      return _fs.promises.readFile(__cdbEx_CUS_OS_RELEASE[i], "utf8").then(null, function () {
+        return i + 1 < __cdbEx_CUS_OS_RELEASE.length ? read(i + 1) : "";
+      });
+    }
+    return read(0).then(function (t) {
+      function val(key) {
+        var m = new RegExp("^" + key + "=(.*)$", "m").exec(t);
+        return m ? m[1].replace(/["']/g, "").trim().toLowerCase() : "";
+      }
+      var fam = { debian: "deb", ubuntu: "deb", rhel: "rhel", centos: "rhel", rocky: "rhel", almalinux: "rhel", ol: "rhel",
+        fedora: "fed", arch: "arch", manjaro: "arch", endeavouros: "arch", suse: "suse", sles: "suse", gentoo: "gentoo", nixos: "nix" };
+      var hit = (val("ID") + " " + val("ID_LIKE")).split(/\s+/).map(function (x) {
+        return Object.prototype.hasOwnProperty.call(fam, x) ? fam[x] : x.indexOf("opensuse") === 0 ? "suse" : "";
+      }).filter(Boolean)[0] || "";
+      return { family: hit,
+        ostree: /^OSTREE_VERSION=/m.test(t) || /^(silverblue|kinoite|sericea|onyx|iot|coreos|bazzite)/.test(val("VARIANT_ID")),
+        debian12: val("ID") === "debian" && val("VERSION_ID") === "12" };
+    });
+  }
+  // How to install the VM's programs that are missing (need: {qemu, fw, vfs}):
+  // { kind: "command" | "ostree" | "nixos", text }, or null where we know none.
+  // rpm-ostree(1): asking for a package that is requested already is an error
+  // without --idempotent, one that the image has is an error without --allow-inactive.
+  function __cdbEx_cusPackages(os, need) {
+    var arm = process.arch === "arm64";
+    function list(qemu, fw, vfs) {
+      return [need.qemu ? qemu : "", need.fw ? fw : "", need.vfs ? vfs : ""].filter(function (n, i, all) { return n && all.indexOf(n) === i; });
+    }
+    var fw = arm ? "edk2-aarch64" : "edk2-ovmf";
+    var qemu = arm ? "qemu-system-aarch64" : "qemu-system-x86";
+    if (os.family === "nix") return { kind: "nixos", text: "add " + list("qemu", "OVMF", "virtiofsd").join(", ") + " to environment.systemPackages" };
+    if (os.ostree) {
+      return os.family === "fed" ? { kind: "ostree", text: "rpm-ostree install --idempotent --allow-inactive " + list(qemu, fw, "virtiofsd").join(" ") } : null;
+    }
+    // Gentoo's qemu brings the firmware; there is none the app finds on aarch64.
+    var how = {
+      deb: ["sudo apt install", list(arm ? "qemu-system-arm" : "qemu-system-x86", arm ? "qemu-efi-aarch64" : "ovmf", "virtiofsd")],
+      fed: ["sudo dnf install", list(qemu, fw, "virtiofsd")],
+      rhel: ["sudo dnf install", list("qemu-kvm", fw, "virtiofsd")],
+      arch: ["sudo pacman -S", list(qemu, fw, "virtiofsd")],
+      suse: ["sudo zypper install", list(arm ? "qemu-arm" : "qemu-x86", arm ? "qemu-uefi-aarch64" : "qemu-ovmf-x86_64", "virtiofsd")],
+      gentoo: arm ? null : ["sudo emerge --ask", list("app-emulation/qemu", "app-emulation/qemu", "app-emulation/virtiofsd")]
+    }[os.family];
+    return how ? { kind: "command", text: how[0] + " " + how[1].join(" ") } : null;
+  }
+
+  // Cloud tasks, as far as the TPM decides: "" = the TPM is fine, the device log
+  // has the answer (__cdbEx_cusCloudState). "needs" and "session" are what an
+  // Enable can fix.
+  function __cdbEx_cusTpmState(mode, t, tpm, g) {
+    if (mode === "3p") return "3p";
+    var dev = t.dev.state;
+    if (dev === "absent") return "notpm";
+    if (dev === "error") return "tpm-error";
+    if (tpm.restart) return "restart";
+    var can = !!tpm.enable && !tpm.enable.disabled;
+    if (dev === "ok") return tpm.row.status !== "action" || !can ? "" : g.noSeat ? "noseat" : "session";
+    if (can) return g.noSeat ? "noseat" : "needs";
+    if (t.link.state !== "ours" && t.link.state !== "file") return "foreign";
+    return g.nixos && !g.noSeat ? "nixos-on" : "seat";
+  }
+  function __cdbEx_cusCloudState(tpmState, log, d) {
+    if (tpmState) return tpmState;
+    if (log.error) return "log-error";
+    var key = __cdbEx_cusKeyState(log);
+    if (key && key !== "unknown") return "key-" + key;
+    var f = log.frame;
+    if (!f) return log.rotated ? "rotated" : "unreported";
+    if (f.kind !== "keyed") {
+      return f.reason === "row_pk_no_row" ? "register" : f.reason === "row_pk_directory" ? "unreachable" : "keyless";
+    }
+    if (!log.announce) return "unreported";
+    if (log.announce.computer) return "ok";
+    return d && d.wayland === true && d.announceWayland !== true ? "nobridge" : "held";
+  }
+  // What cdb-kvm-access said when its modprobe failed (exit 6) in this run: the
+  // same command by hand would fail too.
+  var __cdbEx_cusModprobeSaid = "";
+  function __cdbEx_cusKvmSaid(exit, line) {
+    if (exit === 6) __cdbEx_cusModprobeSaid = line || "cdb-kvm-access: modprobe vhost_vsock failed";
+    else if (exit === 0) __cdbEx_cusModprobeSaid = "";
+  }
+  // The VM: what cannot work comes first, then what an Enable can fix ("needs"),
+  // then what the user has to do.
+  function __cdbEx_cusVmState(k, kacts, at, os, g) {
+    if (k.kvm.state === "absent") return "novirt";
+    if (k.kvm.state === "error" || k.vsock.state === "error") return "kvm-error";
+    // NixOS has no /lib/modules, so its absence says nothing about the kernel there.
+    if (k.vsock.state === "absent" && !k.modules && !g.nixos) return "nokernel";
+    if (os.debian12 && at.value && !at.value.virtiofsdPath) return "debian12";
+    if (k.now !== "ok") {
+      var denied = k.kvm.state === "denied" || k.vsock.state === "denied";
+      if (kacts.enable && !kacts.enable.disabled) {
+        // Without a seat the rule helps nobody; the module still has to load.
+        return !g.noSeat ? "needs" : denied ? "noseat" : g.nixos ? "needs" : "module";
+      }
+      function inst(l) { return l.state === "ours" || l.state === "file"; }
+      if (g.nixos && inst(k.link)) return denied && g.noSeat ? "seat" : "nixos-on";
+      if (k.now === "vsock_module_missing") return __cdbEx_cusModprobeSaid ? "modfail" : "module";
+      return inst(k.link) && inst(k.mlink) ? "seat" : "foreign";
+    }
+    if (!at.captured) return "noprobe";
+    if (!at.value) return "unreported";
+    if (__cdbEx_cusVmMissing(at.value).length) return "packages";
+    return at.value.kvm !== "ok" ? "restart" : "ok";
+  }
+
+  // f: { t: __cdbEx_cusTpm(), k: __cdbEx_cusKvm(), gates: {tpm, kvm, both},
+  // policyFile, os, at: __cdbEx_cusVmAtStart() }.
+  // kind: "button" (via "combined" or "single"), "nixos", "command", or null when
+  // nothing is missing that an Enable can fix. Order: the combined action, the two
+  // single ones, sudo with the combined helper, then the commands of each part.
+  function __cdbEx_cusSetupOf(mode, f) {
+    var tpm = __cdbEx_cusTpmRow(f.t, f.gates.tpm);
+    var kacts = __cdbEx_cusKvmActs(f.gates.kvm, f.k);
+    var out = { cloud: __cdbEx_cusTpmState(mode, f.t, tpm, f.gates.tpm), vm: __cdbEx_cusVmState(f.k, kacts, f.at, f.os, f.gates.kvm),
+      parts: [], kind: null, via: null, why: null, where: "here", command: null, terminal: null, gates: f.gates,
+      group: null, nogroup: false, foreign: [], modprobe: null, modfail: null, missing: [], packages: null, restart: { cloud: false, vm: false } };
+    var acts = [];
+    if (out.cloud === "needs" || out.cloud === "session") { out.parts.push("tpm"); acts.push(tpm.enable); }
+    if (out.vm === "needs" && kacts.enable.kind !== "noseat") { out.parts.push("kvm"); acts.push(kacts.enable); }
+
+    if (out.parts.length) {
+      var b = f.gates.both;
+      var g = f.gates[out.parts[0]];
+      var here = !g.nixos && !g.container && g.udev && !g.appimage;
+      var safe = here && b.helper.safe && out.parts.every(function (p) { return f.gates[p].helper.safe; });
+      // The same without a password window, for some of the parts.
+      // `apart`: not with the combined helper, it has just refused to run.
+      out.terminal = function (parts, apart) {
+        if (safe && !apart) return __cdbEx_cusHelperCmd(b, "enable " + parts.join(" "));
+        return parts.map(function (p) {
+          return f.gates[p].helper.safe && here ? __cdbEx_cusHelperCmd(f.gates[p], "enable")
+            : p === "tpm" ? __cdbEx_cusTee(f.t.link.state === "stale") : __cdbEx_cusKvmTee(f.k);
+        }).join("\n");
+      };
+      if (safe && b.button && f.policyFile && __cdbEx_TPM_RULE_DIRS.indexOf(_path.dirname(b.helper.path)) >= 0) {
+        out.kind = "button";
+        out.via = "combined";
+        out.command = __cdbEx_cusPkexecCmd(b, "enable " + out.parts.join(" "));
+      } else if (acts.every(function (a) { return a.kind === "pkexec"; })) {
+        out.kind = "button";
+        out.via = "single";
+        out.command = acts.map(function (a) { return a.command; }).join("\n");
+      } else if (g.nixos) {
+        out.kind = out.why = "nixos";
+        out.command = acts.map(function (a) { return a.text; }).join("\n");
+      } else {
+        out.kind = "command";
+        out.why = g.container || !g.udev ? "container" : g.appimage ? "appimage" : "terminal";
+        if (out.why === "container") out.where = "host";
+        out.command = out.terminal(out.parts);
+      }
+    }
+
+    // The rule gives this session nothing, or its place is taken: the groups of the
+    // denied devices. A device only root's group may use has no such way (nogroup).
+    var byGroup = [];
+    function shut(s) { return s === "seat" || s === "foreign" || s === "noseat"; }
+    if (shut(out.cloud)) byGroup.push(f.t.dev);
+    if (shut(out.vm)) byGroup.push(f.k.kvm, f.k.vsock);
+    byGroup = byGroup.filter(function (d) { return d.state === "denied"; });
+    out.group = __cdbEx_cusGroupCmd(f.gates.tpm, byGroup);
+    out.nogroup = byGroup.some(function (d) { return !__cdbEx_cusGroupCmd(f.gates.tpm, [d]); });
+    if (out.cloud === "foreign") out.foreign.push(__cdbEx_TPM_LINK);
+    if (out.vm === "foreign") {
+      [[f.k.link, __cdbEx_KVM_LINK], [f.k.mlink, __cdbEx_KVM_MLINK]].forEach(function (x) {
+        if (x[0].state === "foreign" || x[0].state === "error") out.foreign.push(x[1]);
+      });
+    }
+    if (out.vm === "module") out.modprobe = "sudo modprobe vhost_vsock";
+    if (out.vm === "modfail") out.modfail = __cdbEx_cusModprobeSaid;
+
+    if (f.at.value && out.vm !== "novirt" && out.vm !== "nokernel" && out.vm !== "debian12") {
+      out.missing = __cdbEx_cusVmMissing(f.at.value);
+      if (out.missing.length) out.packages = __cdbEx_cusPackages(f.os, { qemu: !f.at.value.qemuPath, fw: !f.at.value.firmwarePath, vfs: !f.at.value.virtiofsdPath });
+    }
+    // The access this run started with is not the access there is now, in either
+    // direction: only a restart changes what the app uses.
+    var start = globalThis.__cdbTpmAtStart;
+    out.restart.cloud = mode !== "3p" && (tpm.restart || (!!start && start.state === "ok" && f.t.dev.state === "denied"));
+    out.restart.vm = !!f.at.value && f.k.now !== "missing" && (f.at.value.kvm === "ok") !== (f.k.now === "ok");
+    // Every way by hand, for the manual part of the page.
+    out.manual = {
+      sudo: f.gates.both.helper.safe ? __cdbEx_cusHelperCmd(f.gates.both, "enable tpm kvm")
+        : f.gates.tpm.helper.safe && f.gates.kvm.helper.safe
+          ? __cdbEx_cusHelperCmd(f.gates.tpm, "enable") + "\n" + __cdbEx_cusHelperCmd(f.gates.kvm, "enable") : null,
+      tpm: __cdbEx_cusTee(f.t.link.state === "stale"), kvm: __cdbEx_cusKvmTee(f.k),
+      nixos: __cdbEx_TPM_NIXOS_OPT + "\n" + __cdbEx_KVM_NIXOS_OPT
+    };
+    return out;
+  }
+  // What the page gets of it: no gate, no path it could mistake for a choice.
+  function __cdbEx_cusSetupView(s) {
+    return { cloud: s.cloud, vm: s.vm, key: s.key, parts: s.parts, kind: s.kind, via: s.via, why: s.why, where: s.where, command: s.command,
+      nixos: s.gates.tpm.nixos, group: s.group, nogroup: s.nogroup, foreign: s.foreign, modprobe: s.modprobe, modfail: s.modfail, missing: s.missing, packages: s.packages, restart: s.restart, manual: s.manual };
+  }
 
   // 1P or 3P: the sender's own origin is the fact (the 3P main window is
   // app://localhost); without a sender, the relocated userData.
@@ -4546,11 +5835,17 @@
 
   function __cdbEx_cusState(mode) {
     return Promise.all([__cdbEx_cusDesktop(), __cdbEx_cusTpm(), __cdbEx_cusLog(), __cdbEx_cusGate(),
-      __cdbEx_cusKvm(), __cdbEx_cusGate(__cdbEx_ACCESS.kvm), __cdbEx_cusVmRunning()]).then(function (a) {
+      __cdbEx_cusKvm(), __cdbEx_cusGate(__cdbEx_ACCESS.kvm), __cdbEx_cusVmRunning(),
+      __cdbEx_cusGate(__cdbEx_SETUP), __cdbEx_cusPolicyFile(), __cdbEx_cusOs()]).then(function (a) {
       var d = __cdbEx_cusDecision();
       var tpm = __cdbEx_cusTpmRow(a[1], a[3]);
       var cloud = __cdbEx_cusCloudRow(a[2], tpm, d);
+      // Accessible since the start of the app, and still no key.
+      var keyState = tpm.state === "ok" ? __cdbEx_cusKeyState(a[2]) : "";
+      if (keyState) tpm.row = __cdbEx_cusRow(keyState === "unknown" ? "unknown" : "action", __cdbEx_CUS_KEY_FACTS[keyState], "tpm");
+      if (keyState === "unknown") keyState = "";
       if (mode === "3p") {
+        keyState = "";
         tpm = { row: __cdbEx_cusRow("na", "Not used in 3P mode", "tpm"), enable: null, disable: null, restart: false, tss: null, state: tpm.state };
         cloud = __cdbEx_cusRow("na", "Not used in 3P mode", "cloud");
       }
@@ -4558,9 +5853,13 @@
       var at = __cdbEx_cusVmAtStart();
       var restart = !!at.value && at.value.kvm !== "ok" && k.now === "ok";
       var kacts = __cdbEx_cusKvmActs(a[5], k);
+      var setup = __cdbEx_cusSetupOf(mode, { t: a[1], k: k, gates: { tpm: a[3], kvm: a[5], both: a[7] },
+        policyFile: a[8], os: a[9], at: at });
+      setup.cloud = __cdbEx_cusCloudState(setup.cloud, a[2], d);
+      setup.key = keyState || null;
       var vm = { atStart: at.value, now: k.now, running: a[6] };
       return { desktop: a[0], tpm: tpm, cloud: cloud, link: a[1].link, gate: a[3], decision: d,
-        kvm: k, kvmActs: kacts, vm: vm, vmRestart: restart, vmAt: at };
+        kvm: k, kvmActs: kacts, vm: vm, vmRestart: restart, vmAt: at, setup: setup };
     });
   }
 
@@ -4588,11 +5887,12 @@
         kvmGroupCommand: k.kvm.state === "denied" ? "sudo usermod -aG " + grp + " \"$USER\"" : null,
         vsockCommand: k.vsock.state === "absent" && k.modules ? "sudo modprobe vhost_vsock" : null
       };
-      return { ok: true, mode: mode,
+      return { ok: true, mode: mode, diagnose: __cdbEx_cliCmd("--diagnose"),
         rows: { desktop: s.desktop.row, tpm: s.tpm.row, cloud: s.cloud,
-          kvm: __cdbEx_cusKvmRow(k, s.vmRestart), vsock: __cdbEx_cusVsockRow(k), vmTools: __cdbEx_cusVmToolsRow(s.vmAt),
+          kvm: __cdbEx_cusKvmRow(k, s.vmRestart), vsock: __cdbEx_cusVsockRow(k, s.setup.gates.kvm.nixos), vmTools: __cdbEx_cusVmToolsRow(s.vmAt),
           vm: __cdbEx_cusVmRow(s.vm.running) },
-        actions: actions, screenshots: __cdbEx_cusShots(), policy: __cdbEx_cusPolicy(), lock: __cdbEx_cusLock(), vm: s.vm };
+        actions: actions, screenshots: __cdbEx_cusShots(), policy: __cdbEx_cusPolicy(), lock: __cdbEx_cusLock(), vm: s.vm,
+        setup: __cdbEx_cusSetupView(s.setup) };
     });
     __cdbEx_cusReadP = p;
     __cdbEx_cusReadMode = mode;
@@ -4686,11 +5986,17 @@
   // A hidden or minimized window cannot show it: that is a "no" at once, not a
   // question that hangs there. A window that refuses it gets it without a parent.
   function __cdbEx_confirm(sender, title, message, detail, button, tag) {
+    return __cdbEx_ask(sender, title, message, detail, button, tag, null).then(function (a) { return a.yes; });
+  }
+  // The same question with an optional checkbox, ticked at first (`checkbox` is
+  // its label). {yes, ticked}; ticked only when the answer says so in a boolean.
+  function __cdbEx_ask(sender, title, message, detail, button, tag, checkbox) {
+    var no = { yes: false, ticked: false };
     var dlg = _electron.dialog;
-    if (!dlg || typeof dlg.showMessageBox !== "function") return Promise.resolve(false);
+    if (!dlg || typeof dlg.showMessageBox !== "function") return Promise.resolve(no);
     if (sender && __cdbEx_senderHidden(sender)) {
       __cdbEx_log(tag + ": not asked, the window is hidden");
-      return Promise.resolve(false);
+      return Promise.resolve(no);
     }
     var win = sender ? __cdbEx_senderWindow(sender) : null;
     var opts = {
@@ -4703,15 +6009,22 @@
       cancelId: 0,
       noLink: true
     };
+    if (checkbox) {
+      opts.checkboxLabel = checkbox;
+      opts.checkboxChecked = true;
+    }
     return Promise.resolve().then(function () {
       return win ? dlg.showMessageBox(win, opts) : dlg.showMessageBox(opts);
     }).catch(function (e) {
       if (!win) throw e;
       __cdbEx_log(tag + ": confirmation dialog failed on its window, asking without one: " + __cdbEx_cusErr(e));
       return dlg.showMessageBox(opts);
-    }).then(function (r) { return !!(r && r.response === 1); }, function (e) {
+    }).then(function (r) {
+      var yes = !!(r && r.response === 1);
+      return { yes: yes, ticked: yes && !!checkbox && r.checkboxChecked === true };
+    }, function (e) {
       __cdbEx_log(tag + ": confirmation dialog failed: " + __cdbEx_cusErr(e));
-      return false;
+      return no;
     });
   }
 
@@ -4735,19 +6048,20 @@
     var hold = verb === "enable" ? lock.holdUntil : lock.disHoldUntil;
     if (Date.now() < hold) {
       var left = Math.max(1, Math.ceil((hold - Date.now()) / 1000));
+      if (verb === "enable" && lock.why) return Promise.resolve({ ok: false, code: "cooldown", error: lock.why + left + " s.", command: null });
       return Promise.resolve({ ok: false, code: "cooldown", error: "the last " + (verb === "enable" ? "Enable was declined or failed" : "Disable was cancelled") +
         " - try again in " + left + " s", command: null });
     }
     __cdbEx_cusPromptOwner = acc;
     lock.busy = true;
     function release(v) {
-      lock.busy = false;
-      __cdbEx_cusPromptOwner = null;
+      __cdbEx_cusWhenOver(function () { lock.busy = false; __cdbEx_cusPromptOwner = null; });
       if (verb === "enable" && v && v.ok === false && v.code !== "not-allowed" && v.code !== "nothing-to-do") {
         lock.holdUntil = Date.now() + __cdbEx_CUS_ENABLE_COOLDOWN_MS;
+        lock.why = "";
       }
       // A Disable whose prompt was dismissed: no prompt loop either.
-      if (verb === "disable" && v && (v.code === "cancelled" || v.code === "no-agent")) {
+      if (verb === "disable" && v && /^(cancelled|no-agent|no-prompt|not-authorized)$/.test(v.code)) {
         lock.disHoldUntil = Date.now() + __cdbEx_CUS_ENABLE_COOLDOWN_MS;
       }
       return v;
@@ -4769,7 +6083,9 @@
           __cdbEx_log("cu-status: " + acc.id + " enable -> declined in the confirmation dialog");
           return { ok: false, code: "declined", error: "Enable was not confirmed", command: null };
         }
-        return __cdbEx_cusPkexecRun(g, verb, fallback, acc);
+        // The helper says "disabled" also when only the modules-load link was left.
+        return _fs.promises.lstat(act.link).then(function () { return true; }, function () { return false; })
+          .then(function (ruled) { return __cdbEx_cusPkexecRun(g, verb, fallback, acc, ruled); });
       });
     }).then(release, function (e) {
       return release({ ok: false, code: "error", error: __cdbEx_cusErr(e), command: null });
@@ -4777,37 +6093,113 @@
   }
   function __cdbEx_cusTpmAction(verb, sender) { return __cdbEx_cusAccessAction(__cdbEx_ACCESS.tpm, verb, sender); }
   function __cdbEx_cusKvmAction(verb, sender) { return __cdbEx_cusAccessAction(__cdbEx_ACCESS.kvm, verb, sender); }
-  function __cdbEx_cusPkexecRun(g, verb, fallback, acc) {
+  // One line of a child's output for the page: control characters (a terminal
+  // escape, a carriage return, a change of writing direction) become "?".
+  function __cdbEx_cusClean(line) {
+    return String(line).replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "?").slice(0, 400);
+  }
+  function __cdbEx_cusLineOf(text, start) {
+    var hit = String(text || "").split("\n").map(function (l) { return l.trim(); })
+      .filter(function (l) { return l.indexOf(start) === 0; })[0];
+    return hit ? __cdbEx_cusClean(hit) : "";
+  }
+  // pkexec's exit 127 is "nothing ran" for several reasons; its stderr tells them
+  // apart (the same words from polkit 0.105 to 127, src/programs/pkexec.c). "Not
+  // authorized": a wrong password, or cancelled on Plasma, whose agent does not say
+  // "dismissed" (exit 126) as GNOME's does. The button needs a local seat, so it is
+  // not about this session.
+  function __cdbEx_cusNotRun(stderr) {
+    var who = "Error executing command as another user: ";
+    if (__cdbEx_cusLineOf(stderr, who + "Not authorized")) {
+      return { code: "not-authorized", error: "The password window was cancelled, or the password was not accepted." };
+    }
+    if (__cdbEx_cusLineOf(stderr, who + "No authentication agent found") || __cdbEx_cusLineOf(stderr, "Error creating textual authentication agent: ") ||
+      __cdbEx_cusLineOf(stderr, "Error registering local authentication agent: ")) {
+      return { code: "no-agent", error: "No polkit authentication agent answered, so no password window could open." };
+    }
+    return { code: "no-prompt", error: "The system could not ask for your password here, or does not allow this in this session." };
+  }
+  // The timeout kills pkexec only while it still asks for the password. Once the
+  // helper runs as root, Node's kill fails (EPERM) and execFile answers although
+  // the child is still there: the one-prompt lock then waits for its real end.
+  var __cdbEx_cusAlive = null;
+  function __cdbEx_cusSpawn(g, args, done) {
+    var child = __cdbEx_cubgCp().execFile(g.pkexec, [g.helper.path].concat(args), {
+      timeout: __cdbEx_CUS_PKEXEC_MS, encoding: "utf8", maxBuffer: 64 * 1024, windowsHide: true
+    }, function (err, stdout, stderr) {
+      var alive = !!err && err.syscall === "kill" && child.exitCode === null && child.signalCode === null;
+      if (alive) {
+        __cdbEx_log("cu-status: no answer in time and the helper cannot be stopped, waiting for its end");
+        __cdbEx_cusAlive = new Promise(function (resolve) {
+          child.once("exit", function (code) {
+            __cdbEx_cusAlive = null;
+            __cdbEx_log("cu-status: the late helper ended with exit code " + code);
+            resolve();
+          });
+        });
+      }
+      done(err, stdout, stderr, !!err && (err.killed || err.syscall === "kill"));
+    });
+  }
+  function __cdbEx_cusLate() {
+    return "no answer within " + (__cdbEx_CUS_PKEXEC_MS / 1000) + " s" +
+      (__cdbEx_cusAlive ? "; it is still running or finished late - press Re-check" : "");
+  }
+  // Runs `free` now, or when a helper that outlived its timeout has ended.
+  function __cdbEx_cusWhenOver(free) {
+    if (__cdbEx_cusAlive) __cdbEx_cusAlive.then(free);
+    else free();
+  }
+  // The nodes whose access entry a helper kept for `why`: "(acl kept, <why>: <node>)",
+  // one per node, joined by "; ". "" for none.
+  function __cdbEx_cusKept(out, why) {
+    return out.split(/[;()]/).map(function (t) { return t.trim(); }).filter(function (t) { return t.indexOf("acl kept, " + why + ": ") === 0; })
+      .map(function (t) { return t.slice(("acl kept, " + why + ": ").length); }).join(" and ");
+  }
+  // ruled: the rule's link was there before the run.
+  function __cdbEx_cusPkexecRun(g, verb, fallback, acc, ruled) {
     acc = acc || __cdbEx_ACCESS.tpm;
     __cdbEx_log("cu-status: pkexec " + g.helper.path + " " + verb);
     return new Promise(function (resolve) {
       try {
-        __cdbEx_cubgCp().execFile(g.pkexec, [g.helper.path, verb], {
-          timeout: __cdbEx_CUS_PKEXEC_MS, encoding: "utf8", maxBuffer: 64 * 1024, windowsHide: true
-        }, function (err, stdout, stderr) {
+        __cdbEx_cusSpawn(g, [verb], function (err, stdout, stderr, late) {
           var out = String(stdout || "").split("\n").map(function (l) { return l.trim(); }).filter(Boolean)[0] || "";
-          var errLine = String(stderr || "").split("\n").map(function (l) { return l.trim(); }).filter(Boolean)[0] || "";
+          // Only the helper's own line is a reason: before it udevadm, modprobe
+          // and setfacl may have written theirs.
+          var errLine = __cdbEx_cusLineOf(stderr, acc.helper + ": ");
+          if (acc.id === "kvm" && verb === "enable" && (!err || err.code === 6)) __cdbEx_cusKvmSaid(err ? 6 : 0, errLine);
           if (!err) {
             // Disable keeps the access entry when another udev rule still
-            // grants it: say so, the change alone does not end the access.
-            var kept = /acl kept, another udev rule grants it: ([^;)]+)/.exec(out);
+            // grants it, or when udev cannot tell: say so, the change alone
+            // does not end the access.
+            var kept = __cdbEx_cusKept(out, "another udev rule grants it"), unsure = __cdbEx_cusKept(out, "udev reports no CURRENT_TAGS");
             var res = { ok: true, changed: acc.changedRe.test(out),
               message: out || acc.helper + ": finished without a status line" };
-            if (kept) res.note = "Access stays on " + kept[1].trim() + ": another udev rule on this computer grants it.";
+            var notes = [];
+            if (kept) notes.push("Access stays on " + kept + ": another udev rule on this computer grants it.");
+            if (unsure) notes.push("Access to " + unsure + " can last until this computer restarts: udev does not say whether another rule grants it.");
+            // udev keeps the tag of the removed rule until a restart: an event can
+            // run uaccess for the node again.
+            if (verb === "disable" && res.changed && (out.indexOf("acl cleared: ") >= 0 || (ruled && !notes.length))) {
+              notes.push((notes.length ? "The other access" : "The access") + " is removed now. Until this computer restarts, a device event can give it back; restart the computer to make it final.");
+            }
+            if (notes.length) res.note = notes.join(" ");
             resolve(res);
             return;
           }
-          var code;
-          if (err.killed) code = "timeout";
+          var code, notRun = err.code === 127 ? __cdbEx_cusNotRun(stderr) : null;
+          if (late) code = "timeout";
           else if (err.code === 126) code = "cancelled";
-          else if (err.code === 127) code = "no-agent";
+          else if (notRun) code = notRun.code;
           else if (err.code >= 1 && err.code <= acc.maxExit) code = "helper-" + err.code;
           else code = "error";
-          var msg = code === "timeout" ? "no answer within " + (__cdbEx_CUS_PKEXEC_MS / 1000) + " s"
+          var msg = code === "timeout" ? __cdbEx_cusLate()
             : code === "cancelled" ? "authentication was cancelled"
-            : code === "no-agent" ? (errLine || "no polkit authentication agent answered")
-            : (errLine || err.message || String(err));
-          resolve({ ok: false, code: code, error: String(msg).slice(0, 400), command: code === "cancelled" ? null : fallback });
+            : notRun ? notRun.error
+            : (errLine || (typeof err.code === "number"
+              ? acc.helper + " ended with exit code " + err.code + " and gave no reason"
+              : acc.helper + " could not be run (" + (err.code || err.signal || "unknown error") + ")"));
+          resolve({ ok: false, code: code, error: String(msg).slice(0, 400), command: code === "cancelled" || code === "not-authorized" ? null : fallback });
         });
       } catch (e) {
         resolve({ ok: false, code: "error", error: __cdbEx_cusErr(e), command: fallback });
@@ -4815,6 +6207,186 @@
     }).then(function (r) {
       __cdbEx_log("cu-status: " + acc.id + " " + verb + " -> " + (r.ok ? r.message : r.code + " (" + r.error + ")"));
       return r;
+    });
+  }
+
+  // --- "Set up" ----------------------------------------------------------------
+  // Texts of the one question: what is missing and its risk, nothing else. The
+  // full version, the TPM advice and the commands are in the page's Details.
+  var __cdbEx_SETUP_TITLE = "Set up Cowork on this computer";
+  var __cdbEx_SETUP_CHECKBOX = "Let cloud tasks use this computer's screen, mouse and keyboard (TPM access)";
+  var __cdbEx_SETUP_TEXT = {
+    tpm: "TPM access, for cloud tasks that use this computer's screen, mouse and keyboard: everyone who logs in at this screen, and any program they run, can then use the TPM and could clear it, which destroys disk-encryption keys stored in it.",
+    kvm: "Virtual machine access, for tasks that run in a VM on this computer: everyone who logs in at this screen can then start virtual machines. It gives no administrator rights.",
+    more: "Details and undo: Settings -> Extra -> Cowork (Linux), Manual setup and details."
+  };
+  function __cdbEx_cusSetupDetail(plan) {
+    var both = plan.parts.length === 2;
+    var twice = both && plan.via === "single";
+    // The page names the restart afterwards; with two passwords there is no room for it here.
+    var lines = [twice ? "Two permissions are missing. Enter an administrator password twice, once for each permission."
+      : (both ? "Two permissions are" : "One permission is") + " missing. You enter an administrator password once, then restart Claude."];
+    plan.parts.forEach(function (p) { lines.push(__cdbEx_SETUP_TEXT[p]); });
+    lines.push(__cdbEx_SETUP_TEXT.more);
+    return lines.join("\n\n");
+  }
+  // {yes, parts}: the parts are main's own list, less the TPM when its box is not ticked.
+  function __cdbEx_cusSetupAsk(sender, plan) {
+    var both = plan.parts.length === 2;
+    return __cdbEx_ask(sender, __cdbEx_SETUP_TITLE, __cdbEx_SETUP_TITLE + "?", __cdbEx_cusSetupDetail(plan), "Set up", "cu-status",
+      both ? __cdbEx_SETUP_CHECKBOX : null).then(function (a) {
+      return { yes: a.yes, parts: both && !a.ticked ? ["kvm"] : plan.parts };
+    });
+  }
+
+  // One run of the combined helper, read by its contract (the header of
+  // packaging/udev/cdb-cowork-access). Whatever the contract does not name, also a
+  // report that does not match the exit code, is "unknown": never a success.
+  function __cdbEx_cusSetupParse(err, stdout, stderr, parts, late) {
+    function every(result) { return parts.map(function (p) { return { part: p, result: result, exit: null, line: "" }; }); }
+    if (late) return { code: "unknown", error: __cdbEx_cusLate(), parts: every("unknown") };
+    var exit = !err ? 0 : !err.signal && typeof err.code === "number" ? err.code : null;
+    if (exit === null && err && /^spawn/.test(String(err.syscall || ""))) {
+      return { code: "error", error: "pkexec could not be started (" + err.code + ")", parts: every("notrun") };
+    }
+    if (exit === 126) return { code: "cancelled", error: "The password window was cancelled.", parts: every("notrun") };
+    if (exit === 127) return Object.assign(__cdbEx_cusNotRun(stderr), { parts: every("notrun") });
+    if (exit === 1 || exit === 2 || exit === 4 || exit === 5) {
+      return { code: "refused", error: __cdbEx_cusLineOf(stderr, "cdb-cowork-access: ") || "cdb-cowork-access refused to run (exit code " + exit + ")", parts: every("notrun") };
+    }
+    var lines = String(stdout || "").split("\n").filter(Boolean).map(function (l) {
+      return /^cdb-cowork-access: (tpm|kvm) (done|unchanged|failed) exit=(\d+) (.*)$/.exec(__cdbEx_cusClean(l));
+    });
+    var sum = 0;
+    var fits = lines.length === parts.length && lines.every(function (m, i) {
+      if (!m || m[1] !== parts[i]) return false;
+      if (m[2] === "failed") sum += m[1] === "tpm" ? 10 : 20;
+      return true;
+    });
+    if (exit === null || !fits || sum !== exit) {
+      return { code: "unknown", error: "cdb-cowork-access ended in a way Claude does not know (" +
+        (exit === null ? String(err.signal || err.code || "no exit code") : "exit code " + exit) + ")", parts: every("unknown") };
+    }
+    var res = lines.map(function (m) { return { part: m[1], result: m[2], exit: Number(m[3]), line: m[4] }; });
+    var bad = res.filter(function (r) { return r.result === "failed"; });
+    return { code: bad.length ? "failed" : "done", error: bad.map(function (r) { return r.line; }).join("; "), parts: res };
+  }
+  function __cdbEx_cusSetupCombined(plan, parts) {
+    var g = plan.gates.both;
+    __cdbEx_log("cu-status: pkexec " + g.helper.path + " enable " + parts.join(" "));
+    return new Promise(function (resolve) {
+      __cdbEx_cusSpawn(g, ["enable"].concat(parts), function (err, stdout, stderr, late) {
+        var r = __cdbEx_cusSetupParse(err, stdout, stderr, parts, late);
+        r.parts.forEach(function (p) { if (p.part === "kvm") __cdbEx_cusKvmSaid(p.exit, p.line); });
+        resolve(r);
+      });
+    });
+  }
+  // Without the combined action: the single ones, tpm then kvm, a password each.
+  // A helper that says no does not stop the other one; a prompt nobody answered does.
+  function __cdbEx_cusSetupSingles(plan, parts) {
+    var res = [];
+    var stop = null;
+    function next(i) {
+      if (i >= parts.length) return Promise.resolve();
+      var p = parts[i];
+      if (stop) { res.push({ part: p, result: "notrun", exit: null, line: "" }); return next(i + 1); }
+      var acc = __cdbEx_ACCESS[p];
+      return __cdbEx_cusPkexecRun(plan.gates[p], "enable", null, acc).then(function (r) {
+        var helper = /^helper-(\d+)$/.exec(r.code || "");
+        var one = { part: p, result: "unknown", exit: null, line: "" };
+        if (r.ok) one = { part: p, result: r.changed ? "done" : "unchanged", exit: 0, line: __cdbEx_cusClean(r.message) };
+        else if (helper) one = { part: p, result: "failed", exit: Number(helper[1]), line: r.error };
+        else {
+          stop = { code: /^(cancelled|no-agent|no-prompt|not-authorized)$/.test(r.code) ? r.code : "unknown", error: r.error };
+          if (stop.code !== "unknown") one.result = "notrun";
+        }
+        res.push(one);
+        return next(i + 1);
+      });
+    }
+    return next(0).then(function () {
+      var bad = res.filter(function (r) { return r.result === "failed"; });
+      return { code: stop ? stop.code : bad.length ? "failed" : "done",
+        error: stop ? stop.error : bad.map(function (r) { return r.line; }).join("; "), parts: res };
+    });
+  }
+
+  function __cdbEx_cusSetup(sender) {
+    var mode = __cdbEx_cusMode(sender);
+    __cdbEx_log("cu-status: setup requested (" + mode + ")");
+    function no(code, error, command) {
+      __cdbEx_log("cu-status: setup -> " + code + " (" + error + ")");
+      return { ok: false, code: code, error: error, command: command || null, parts: [] };
+    }
+    function left(until) { return until > Date.now() ? Math.max(1, Math.ceil((until - Date.now()) / 1000)) : 0; }
+    function cooling(s) { return no("cooldown", (lock.why || "The last try was declined or failed. Try again in ") + s + " s."); }
+    if (__cdbEx_cusPromptOwner) {
+      return Promise.resolve(no("busy", "A " + __cdbEx_cusPromptOwner.what + " access change is already running - finish its prompt first"));
+    }
+    var lock = __cdbEx_SETUP.lock;
+    if (left(lock.holdUntil)) return Promise.resolve(cooling(left(lock.holdUntil)));
+    __cdbEx_cusPromptOwner = __cdbEx_SETUP;
+    lock.busy = true;
+    // The page cannot ask again at once, here or through the single Enables of the
+    // same parts.
+    function hold(parts, why) {
+      var until = Date.now() + __cdbEx_CUS_ENABLE_COOLDOWN_MS;
+      lock.holdUntil = until;
+      lock.why = why || "";
+      parts.forEach(function (p) {
+        __cdbEx_ACCESS[p].lock.holdUntil = until;
+        __cdbEx_ACCESS[p].lock.why = why || "";
+      });
+    }
+    function facts() {
+      return Promise.all([__cdbEx_cusTpm(), __cdbEx_cusKvm(), __cdbEx_cusGate(), __cdbEx_cusGate(__cdbEx_ACCESS.kvm),
+        __cdbEx_cusGate(__cdbEx_SETUP), __cdbEx_cusPolicyFile(), __cdbEx_cusOs()]).then(function (a) {
+        return { t: a[0], k: a[1], gates: { tpm: a[2], kvm: a[3], both: a[4] }, policyFile: a[5], os: a[6], at: __cdbEx_cusVmAtStart() };
+      });
+    }
+    return facts().then(function (f) {
+      var plan = __cdbEx_cusSetupOf(mode, f);
+      if (!plan.parts.length) return no("nothing-to-do", "Nothing is missing that this button can set.");
+      if (plan.kind !== "button") return no("not-allowed", "This has to be set up in a terminal here.", plan.command);
+      var held = Math.max.apply(null, plan.parts.map(function (p) { return left(__cdbEx_ACCESS[p].lock.holdUntil); }));
+      if (held) return cooling(held);
+      return __cdbEx_cusSetupAsk(sender, plan).then(function (answer) {
+        if (!answer.yes) {
+          hold(plan.parts);
+          return no("declined", "The setup was not confirmed.");
+        }
+        // What can still be done by hand. Not the same helper again after it failed,
+        // or while nobody knows what it did.
+        function next(code, rest) {
+          if (code === "refused") return plan.terminal(rest, true);
+          return /^(no-agent|no-prompt|error)$/.test(code) ? plan.terminal(rest) : null;
+        }
+        var run = plan.via === "combined" ? __cdbEx_cusSetupCombined : __cdbEx_cusSetupSingles;
+        return Promise.resolve().then(function () { return run(plan, answer.parts); }).then(null, function (e) {
+          return { code: "unknown", error: __cdbEx_cusErr(e), parts: answer.parts.map(function (p) { return { part: p, result: "unknown", exit: null, line: "" }; }) };
+        }).then(function (r) {
+          // Whatever the helper said: what the devices say now.
+          return Promise.all([__cdbEx_cusTpm(), __cdbEx_cusKvm()]).then(function (now) {
+            r.parts.forEach(function (p) { p.access = p.part === "tpm" ? now[0].dev.state === "ok" : now[1].now === "ok"; });
+            var good = r.code === "done";
+            var rest = r.parts.filter(function (p) { return p.result !== "done" && p.result !== "unchanged"; }).map(function (p) { return p.part; });
+            // The box taken out is a no to that part: it is not asked again at once.
+            var no2 = plan.parts.filter(function (p) { return answer.parts.indexOf(p) < 0; });
+            if (!good || no2.length) {
+              hold(rest.concat(no2), good ? "The virtual machine part is set and TPM access was left out. It can be set up in " : "");
+            }
+            __cdbEx_log("cu-status: setup -> " + r.code + (r.error ? " (" + r.error + ")" : "") + "; " + r.parts.map(function (p) {
+              return p.part + " " + p.result + (p.exit === null ? "" : " exit=" + p.exit) + (p.access ? ", access" : ", no access");
+            }).join("; "));
+            return { ok: good, code: r.code, error: r.error || null, parts: r.parts,
+              command: next(r.code, rest) };
+          });
+        });
+      });
+    }).then(null, function (e) { return no("error", __cdbEx_cusErr(e)); }).then(function (v) {
+      __cdbEx_cusWhenOver(function () { lock.busy = false; __cdbEx_cusPromptOwner = null; });
+      return v;
     });
   }
   function __cdbEx_cusReset() {
@@ -4917,6 +6489,42 @@
       if (typeof globalThis.__cdbGithubAlertsRefresh === "function") globalThis.__cdbGithubAlertsRefresh();
       return { ok: true, enabled: enabled, path: res.path };
     },
+    // The chat features (issue #351), see __cdbEx_pageFeature.
+    "cdb-auto-read:read": function () { return __cdbEx_chatSwitchRead("autoReadAloud"); },
+    "cdb-auto-read:set": function (enabled) { return __cdbEx_chatSwitchSet("autoReadAloud", "auto-read", enabled); },
+    "cdb-chat-export:read": function () { return __cdbEx_chatSwitchRead("chatExport"); },
+    "cdb-chat-export:set": function (enabled) { return __cdbEx_chatSwitchSet("chatExport", "chat-export", enabled); },
+    "cdb-prefs-presets:read": function () { return __cdbEx_ppRead(); },
+    "cdb-prefs-presets:set": function (enabled) {
+      if (typeof enabled !== "boolean") return { ok: false, error: "enabled must be a boolean" };
+      return __cdbEx_ppWrite(function (cfg) {
+        if (enabled) cfg.enabled = true;
+        else delete cfg.enabled;
+      });
+    },
+    // was: the preset to change, "" for a new one; wasText: the text the page showed for it.
+    "cdb-prefs-presets:save": function (preset) {
+      var f = __cdbEx_isObj(preset) ? preset : {};
+      if (typeof f.was !== "string" || (f.was && typeof f.wasText !== "string")) return { ok: false, error: "name the preset to change and its text, or none" };
+      return __cdbEx_ppWrite(function (cfg, usable, pp) {
+        var at = f.was ? __cdbEx_ppFind(usable, f.was, f.wasText) : usable.length;
+        if (typeof at !== "number") return at;
+        var next = usable.map(function (e) { return { name: e.name, text: e.text }; });
+        next[at] = { name: f.name, text: f.text };
+        var checked = pp.check(next);
+        if (!checked.ok) return checked.error;
+        if (f.was) cfg.presets[usable[at].at] = Object.assign({}, cfg.presets[usable[at].at], checked.presets[at]);
+        else (cfg.presets = cfg.presets || []).push(checked.presets[at]);
+      });
+    },
+    "cdb-prefs-presets:delete": function (name, shown) {
+      if (typeof name !== "string" || !name || typeof shown !== "string") return { ok: false, error: "name the preset and its text" };
+      return __cdbEx_ppWrite(function (cfg, usable) {
+        var at = __cdbEx_ppFind(usable, name, shown);
+        if (typeof at !== "number") return at;
+        cfg.presets.splice(usable[at].at, 1);
+      });
+    },
     // Sessions sidebar row (patches/community/add_feature_sidebar_sessions.nim).
     // Read on every page load; the set handler saves and asks the main half to
     // re-run the page script in open windows (which removes the row when off).
@@ -4953,6 +6561,65 @@
       if (!res.ok) return res;
       if (typeof globalThis.__cdbSidebarSessionsRefresh === "function") globalThis.__cdbSidebarSessionsRefresh();
       return { ok: true, pinned: pinned, path: res.path };
+    },
+    // Model favorites bar (patches/community/add_feature_model_favorites.nim).
+    // Read on every page load; the set handlers save and ask the main half to
+    // re-run the page script in open windows.
+    "cdb-model-favorites:read": function () {
+      var p = __cdbEx_paths();
+      function pick(key) {
+        var jsonc = __cdbEx_readFileKey(p.jsonc, key);
+        return jsonc === undefined ? __cdbEx_readFileKey(p.json, key) : jsonc;
+      }
+      var view = pick("modelFavoritesView");
+      if (!view || typeof view !== "object" || Array.isArray(view)) view = {};
+      return { ok: true, enabled: pick("modelFavorites") === true,
+        position: view.position === "inline" || view.position === "float" ? view.position : "above",
+        mode: view.mode === "all" ? "all" : "selected",
+        clawdSpace: view.clawdSpace === true,
+        items: Array.isArray(view.items) ? view.items
+          : [{ id: "latest:opus" }, { id: "latest:sonnet" }, { id: "latest:fable" }, { id: "latest:haiku" }],
+        lockedByJsonc: __cdbEx_readFileKey(p.jsonc, "modelFavorites") !== undefined ? true : null,
+        viewLockedByJsonc: __cdbEx_readFileKey(p.jsonc, "modelFavoritesView") !== undefined ? true : null };
+    },
+    "cdb-model-favorites:set": function (enabled) {
+      if (typeof enabled !== "boolean") return { ok: false, error: "enabled must be a boolean" };
+      if (__cdbEx_readFileKey(__cdbEx_paths().jsonc, "modelFavorites") !== undefined) {
+        return { ok: false, lockedByJsonc: true, error: "modelFavorites is set in claude-desktop-extra.jsonc - edit that file to change it" };
+      }
+      var res = __cdbEx_writeCfg(function (cfg) {
+        if (enabled) cfg.modelFavorites = true;
+        else delete cfg.modelFavorites;
+      });
+      if (!res.ok) return res;
+      if (typeof globalThis.__cdbModelFavoritesRefresh === "function") globalThis.__cdbModelFavoritesRefresh();
+      return { ok: true, enabled: enabled, path: res.path };
+    },
+    "cdb-model-favorites:view-set": function (view) {
+      if (!view || typeof view !== "object" || !Array.isArray(view.items) || view.items.length > 100) {
+        return { ok: false, error: "view must be an object with a list of at most 100 items" };
+      }
+      if (["above", "inline", "float"].indexOf(view.position) === -1) return { ok: false, error: "unknown position" };
+      if (view.mode !== "all" && view.mode !== "selected") return { ok: false, error: "unknown mode" };
+      var items = [];
+      for (var i = 0; i < view.items.length; i++) {
+        var it = view.items[i];
+        if (!it || typeof it.id !== "string" || !it.id || it.id.length > 200) return { ok: false, error: "every item needs a model id" };
+        var clean = { id: it.id };
+        if (typeof it.effort === "string" && it.effort && it.effort.length <= 40) clean.effort = it.effort;
+        if (it.selected === false) clean.selected = false;
+        items.push(clean);
+      }
+      if (__cdbEx_readFileKey(__cdbEx_paths().jsonc, "modelFavoritesView") !== undefined) {
+        return { ok: false, lockedByJsonc: true, error: "modelFavoritesView is set in claude-desktop-extra.jsonc - edit that file to change it" };
+      }
+      var res = __cdbEx_writeCfg(function (cfg) {
+        cfg.modelFavoritesView = { position: view.position, mode: view.mode, items: items };
+        if (view.clawdSpace === true) cfg.modelFavoritesView.clawdSpace = true;
+      });
+      if (!res.ok) return res;
+      if (typeof globalThis.__cdbModelFavoritesRefresh === "function") globalThis.__cdbModelFavoritesRefresh();
+      return { ok: true, path: res.path };
     },
     // System section in the Code side panel (patches/community/add_feature_system_info.nim).
     // The set handlers save and ask the main half to re-run the page script in
@@ -5057,6 +6724,10 @@
         savePath: __cdbEx_themeSaveTarget()
       };
     },
+
+    // Reset of one page's stored values, or of all (see the reset sections above).
+    "cdb-extra:reset-preview": function (kind) { return __cdbEx_resetPreview(kind); },
+    "cdb-extra:reset": __cdbEx_withSender(function (ev, kind, token) { return __cdbEx_resetApply(ev && ev.sender, kind, token); }),
 
     "cdb-extra:paths": function () {
       return { ok: true, paths: __cdbEx_paths() };
@@ -5837,6 +7508,8 @@
     "cdb-cu-status:tpm-disable": __cdbEx_withSender(function (ev) { return __cdbEx_cusTpmAction("disable", ev && ev.sender); }),
     "cdb-cu-status:kvm-enable": __cdbEx_withSender(function (ev) { return __cdbEx_cusKvmAction("enable", ev && ev.sender); }),
     "cdb-cu-status:kvm-disable": __cdbEx_withSender(function (ev) { return __cdbEx_cusKvmAction("disable", ev && ev.sender); }),
+    // One button for both: main finds out what is missing, asks, and runs it.
+    "cdb-cu-status:setup": __cdbEx_withSender(function (ev) { return __cdbEx_cusSetup(ev && ev.sender); }),
     "cdb-cu-status:icon": __cdbEx_withSender(function (ev) {
       return __cdbEx_cusIcon(ev && ev.sender).then(null, function (e) { return { ok: false, error: (e && e.message) || String(e) }; });
     }),
@@ -5987,10 +7660,14 @@
         __cdbEx_handlers[ch] = function () { return { ok: false, error: "message input appearance is Linux only" }; };
       } else if (ch.indexOf("cdb-github-alerts:") === 0 || ch.indexOf("cdb-alert-icons:") === 0) {
         __cdbEx_handlers[ch] = function () { return { ok: false, error: "GitHub alert callouts are Linux only" }; };
+      } else if (/^cdb-(?:auto-read|chat-export|prefs-presets):/.test(ch)) {
+        __cdbEx_handlers[ch] = function () { return { ok: false, error: "the chat features are Linux only" }; };
       } else if (ch.indexOf("cdb-sidebar-sessions:") === 0) {
         __cdbEx_handlers[ch] = function () { return { ok: false, error: "the Sessions sidebar row is Linux only" }; };
       } else if (ch.indexOf("cdb-system-info:") === 0) {
         __cdbEx_handlers[ch] = function () { return { ok: false, error: "System info in the side panel is Linux only" }; };
+      } else if (ch.indexOf("cdb-model-favorites:") === 0) {
+        __cdbEx_handlers[ch] = function () { return { ok: false, error: "the model favorites bar is Linux only" }; };
       }
     });
   }

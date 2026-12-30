@@ -1,6 +1,6 @@
 # @patch-target: app.asar.contents/.vite/build/index.js
 # @patch-type: nim
-# Opt-in (Settings -> Extra -> Community Features -> "Native dialog with 'Allow
+# Opt-in (Settings -> Extra -> Community -> "Native dialog with 'Allow
 # always' for starting other sessions", off by default): at the broker's
 # ordinary card sink for start_session, show a native dialog parented to the
 # main window with Deny / Allow once / Allow always, where "always" is scoped to
@@ -209,16 +209,19 @@ proc apply*(input: string): string =
     "org_requires_approval",
   )
   # The session's own ask rules/hooks: `??=api.X(s?.query,tool).then(...own_ask_rules_read`.
+  # Since v20.10192.0 the minifier drops the parentheses around an arrow
+  # argument (`.then(e=>{`, was `.then((e=>{`); both are accepted here and below.
   let ownAskFn = brokerCall(
     broker.findAll(
-      re2"""\?\?=([\w$]+)\.([\w$]+)\([\w$]+\?\.query,[\w$]+\)\.then\(\([\w$]+=>\{[^{}]{0,100}"desktop_ccd_own_ask_rules_read","""
+      re2"""\?\?=([\w$]+)\.([\w$]+)\([\w$]+\?\.query,[\w$]+\)\.then\(\(?[\w$]+=>\{[^{}]{0,100}"desktop_ccd_own_ask_rules_read","""
     ),
     "own ask rules",
   )
-  # Unattended session: firstUseSidePlace's `||api.X(sid,(e=>this.config.getSession(e)))`.
+  # Unattended session: firstUseSidePlace's `||api.X(sid,(e=>this.config.getSession(e)))`
+  # (`||api.X(sid,e=>this.config.getSession(e))` since v20.10192.0).
   let unattendedFn = brokerCall(
     broker.findAll(
-      re2"""\}async firstUseSidePlace\([\w$]+,[\w$]+,[\w$]+\)\{if\(!\([^{}]*?\|\|([\w$]+)\.([\w$]+)\([\w$]+,\([\w$]+=>this\.config\.getSession\([\w$]+\)\)\)\)\)try\{"""
+      re2"""\}async firstUseSidePlace\([\w$]+,[\w$]+,[\w$]+\)\{if\(!\([^{}]*?\|\|([\w$]+)\.([\w$]+)\([\w$]+,(?:\([\w$]+=>this\.config\.getSession\([\w$]+\)\)|[\w$]+=>this\.config\.getSession\([\w$]+\))\)\)\)try\{"""
     ),
     "unattended",
   )

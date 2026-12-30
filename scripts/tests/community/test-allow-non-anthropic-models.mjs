@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import Module from "node:module";
 import { openIonDist } from "../lib/ion-dist.mjs";
+import { checkSettingsWriter } from "../lib/settings-writer.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const MODULE_PATH = join(ROOT, "js/allow_non_anthropic_models.js");
@@ -249,6 +250,16 @@ if (!binRunnable || !schemasBinRunnable) {
   execFileSync(BIN, [fi], { encoding: "utf8" });
   ok(readFileSync(fi, "utf8") === againI, "index fixture: a second run is a no-op");
 
+  // v20.10192.0 shape: the minifier no longer wraps the arrow callback in parens.
+  const NEW_SHAPE = INDEX_FIXTURE.replace(".filter((e=>Mo(p,e.id).ok||e.anthropicFamilyTier))", ".filter(e=>Mo(p,e.id).ok||e.anthropicFamilyTier)");
+  ok(NEW_SHAPE !== INDEX_FIXTURE, "index fixture (v20.10192.0 shape): the paren-less filter variant was built");
+  const fn2 = join(dir, "staged_index_v20_10192.js");
+  writeFileSync(fn2, NEW_SHAPE);
+  const outN = execFileSync(BIN, [fn2], { encoding: "utf8" });
+  ok(/\[OK\] B precondition/.test(outN) && /\[PASS\]/.test(outN) && !/\[FAIL\]/.test(outN), "index fixture (v20.10192.0 shape): the discovery precondition matches `.filter(e=>...)`");
+  const offN = runIndexFixture(readFileSync(fn2, "utf8"), false);
+  ok(JSON.stringify(feats(offN)) === JSON.stringify(feats(stockI)), "index fixture (v20.10192.0 shape): OFF keeps the stock --desktop-features");
+
   const fsFile = join(dir, "managedConfigSchemas.js");
   writeFileSync(fsFile, SCHEMAS_FIXTURE);
   const outS = execFileSync(SCHEMAS_BIN, [fsFile], { encoding: "utf8" });
@@ -338,7 +349,8 @@ if (!binRunnable || !schemasBinRunnable) {
     }
 
     // Discovery: filter in index, validator `Mo` in managedConfigSchemas.js.
-    const f = /\.filter\(\(+([\w$]+)=>[\w$.]+\(([\w$]+),\1\.id\)\.ok\|\|\1\.anthropicFamilyTier\)\)/.exec(patchedI);
+    // `.filter((e=>...))` up to v20.3155.2, `.filter(e=>...)` since v20.10192.0.
+    const f = /\.filter\(\(*([\w$]+)=>[\w$.]+\(([\w$]+),\1\.id\)\.ok\|\|\1\.anthropicFamilyTier\)/.exec(patchedI);
     ok(!!f, "discovery: the real filter is extractable in index: " + (f ? f[0] : "no match"));
     const vd = /function ([\w$]+)\(([\w$]+),([\w$]+)\)\{.{0,120}?switch\(\2\)\{.{0,300}?case"gateway":case"mantle":return ([\w$]+)\(\3\)\}\}/.exec(patchedS);
     ok(!!vd, "discovery: the real provider validator is extractable in managedConfigSchemas.js: " + (vd ? vd[0].slice(0, 120) : "no match"));
@@ -481,6 +493,12 @@ if (!binRunnable || !schemasBinRunnable) {
     }
   }
 }
+
+// --- the settings file keeps its mode and stays a symlink (lib/settings-writer.mjs)
+await checkSettingsWriter({ label: "settings file", ok, fresh: () => {
+  const dir = mkdtempSync(join(tmpdir(), "cdb-mb-sw-"));
+  return { dir, write: () => load(dir).handlers["cdb-mb:pref-set"](sender, true) };
+} });
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
