@@ -45,7 +45,7 @@ curl -fsSL https://patrickjaja.github.io/claude-desktop-extra/install-pacman.sh 
 sudo pacman -Syu claude-desktop-extra
 ```
 
-**Optional deps** (not installed automatically): QEMU/KVM for the local Cowork VM ([setup](docs/cowork.md)), `bubblewrap` + `socat` (Claude Code shell sandbox), `openssh` (Claude Code SSH sessions over the system ssh client), `nodejs` (system MCP servers), `gjs` (GNOME search provider), `claude-code`.
+**Optional deps** (not installed automatically): QEMU/KVM for the local Cowork VM ([setup](docs/cowork.md)), `bubblewrap` + `socat` (Claude Code shell sandbox), `openssh` (Claude Code SSH sessions over the system ssh client), `nodejs` (system MCP servers), `gjs` (GNOME search provider), `pipewire-pulse` or `pulseaudio` (the sound service for Quick write dictation), `claude-code`.
 
 <details>
 <summary>Manual <code>pacman.conf</code> setup (without the install script)</summary>
@@ -97,7 +97,7 @@ sudo apt install claude-desktop-extra
 
 It replaces Anthropic's own `claude-desktop` package if installed (same files). The local Cowork VM tools come in as `Recommends`; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_20.3155.2-3_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra_20.3155.2-4_amd64.deb && sudo dpkg -i claude-desktop-extra_*_amd64.deb`
 </details>
 
 <a name="fedora--rhel-dnf-repository"></a>
@@ -112,7 +112,7 @@ sudo dnf install claude-desktop-extra
 
 The local Cowork VM tools come in as weak deps; the remaining step is Settings -> Extra -> Cowork (Linux) -> Enable KVM access, or the `kvm` group ([Cowork setup](docs/cowork.md)).
 
-Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-20.3155.2-3.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
+Without the repo: `wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/claude-desktop-extra-20.3155.2-4.x86_64.rpm && sudo dnf install ./claude-desktop-extra-*.x86_64.rpm`
 </details>
 
 <a name="nixos--nix"></a>
@@ -160,11 +160,11 @@ Updates arrive with your regular `emerge --sync` and world update. The `cowork` 
 Works on standard and immutable distros (Bazzite, Silverblue/Kinoite, SteamOS, Universal Blue). The `claude://` handler for sign-in registers itself on first launch.
 
 ```bash
-wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-20.3155.2-3-x86_64.AppImage
+wget https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download/Claude_Desktop-20.3155.2-4-x86_64.AppImage
 chmod +x Claude_Desktop-*-x86_64.AppImage && ./Claude_Desktop-*-x86_64.AppImage
 ```
 
-Delta updates: `appimageupdatetool Claude_Desktop-*.AppImage`. Works with AppImageLauncher and Gear Lever. Needs the host's PipeWire client library (`libpipewire-0.3.so.0`, present on every desktop with PipeWire). For the local Cowork VM, install QEMU + UEFI firmware + virtiofsd from your distro ([Cowork setup](docs/cowork.md)); for the Claude Code shell sandbox, `bubblewrap` and `socat`. First launch also registers `.mcpb`/`.dxt` extensions and `.skill` files for your user.
+Delta updates: `appimageupdatetool Claude_Desktop-*.AppImage`. Works with AppImageLauncher and Gear Lever. Needs the host's PipeWire client library (`libpipewire-0.3.so.0`, present on every desktop with PipeWire). [Quick write](docs/quick-write.md#what-the-microphone-needs) dictation also needs the host's PulseAudio client library (`libpulse-simple.so.0`) and pipewire-pulse or PulseAudio. For the local Cowork VM, install QEMU + UEFI firmware + virtiofsd from your distro ([Cowork setup](docs/cowork.md)); for the Claude Code shell sandbox, `bubblewrap` and `socat`. First launch also registers `.mcpb`/`.dxt` extensions and `.skill` files for your user.
 </details>
 
 <a name="from-source"></a>
@@ -306,9 +306,9 @@ Hold a key in any app, speak, and Claude types the text at your cursor. Anthropi
 | Wayland: KDE Plasma 6.6+ | **your choice**: this package (default) or Anthropic |
 | Wayland: GNOME 48 to 50 | **your choice**: Anthropic (default) or this package |
 | Wayland: GNOME 51+ | this package |
-| Wayland: sway, Hyprland, Umbriel, Wayfire | this package |
+| Wayland: sway, Hyprland, Umbriel, Wayfire, niri 26.12+ | this package |
 | Wayland: GNOME 46 and 47, KDE Plasma below 6.6 | Anthropic |
-| Wayland: niri, COSMIC, others | nobody |
+| Wayland: COSMIC, others | nobody |
 
 Anthropic's version on Wayland runs when Anthropic has switched it on for your account, or you [switch it on early](docs/quick-write.md#switching-anthropics-version-on-early).
 
